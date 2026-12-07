@@ -47,7 +47,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         n = i // BATCH + 1
         patches = [{"sha": c.sha, "subject": c.subject, "hardware": (c.ai or {}).get("hardware", ""),
                     "reason": c.reason, "built": built.get(c.sha, []), "diff": diff} for c, diff, _ in batch]
-        task = Task("T7", f"review-{family}-{batch[0][0].sha[:12]}", meta={"shas": [c.sha for c, _, _ in batch]}, fields={
+        task = Task("T7", prompt_version=cfg.prompt_version, id=f"review-{family}-{batch[0][0].sha[:12]}", meta={"shas": [c.sha for c, _, _ in batch]}, fields={
             "FAMILY": family, "BASE": base, "PROFILE": profile, "PATCHES_JSON": json.dumps(patches, indent=1)})
         res = harness.run(task, cfg, state)
         used = res.usage

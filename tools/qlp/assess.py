@@ -59,7 +59,7 @@ def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
 
 def _ask(n: str, batch: list, commits: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path):
     """One batch. Returns the items, "split" when the reply was cut at the output limit, or None to stop the run."""
-    task = Task("T6", f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}", meta={"shas": [c.sha for c in batch]}, fields={
+    task = Task("T6", prompt_version=cfg.prompt_version, id=f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}", meta={"shas": [c.sha for c in batch]}, fields={
         "FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
     res = harness.run(task, cfg, state)
     used = res.usage

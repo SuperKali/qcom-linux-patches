@@ -41,7 +41,7 @@ class Task:
     files: dict[str, str] = field(default_factory=dict)    # conflicted path -> content with zdiff3 markers
     allowed_write: list[str] = field(default_factory=list)
     meta: dict = field(default_factory=dict)               # data for checks, never sent (e.g. expected shas)
-    prompt_version: str = "v1"
+    prompt_version: str = "v2"
     context_lines: int = 20
 
     @property
@@ -120,7 +120,7 @@ def trim_patch(patch: str, keep_paths: list[str] | None) -> str:
     return "\n".join(out)
 
 
-def system_prompt(task_type: str, version: str = "v1") -> str:
+def system_prompt(task_type: str, version: str = "v2") -> str:
     """Static part: identical for every call of the same task type."""
     stem, schema_name = TASKS[task_type]
     static = _read(stem, version).split(SPLIT)[0].rstrip()

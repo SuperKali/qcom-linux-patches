@@ -195,12 +195,15 @@ def full_config(family: str, target: str, work: Path) -> dict[str, str]:
     return evidence.load_config(work / ".config")
 
 
-def profile(family: str, target: str, base: str, chain: set[str], paths: list[str]) -> str:
+def profile(family: str, target: str, base: str, chain: set[str], paths: list[str], work: Path | None = None) -> str:
+    """What the AI knows about the boards: curated components, enabled device tree nodes, kernel, usual paths."""
+    from .hwprofile import board_profile
+
     fam = load_family(family)
-    boards = ", ".join(f"{b['title']} ({b['dtb']})" for b in fam.get("boards", []))
-    return "\n".join([f"boards: {boards}", f"kernel: {target} branch on {base}",
-                      f"device tree chain: {', '.join(sorted(Path(c).name for c in chain))}",
-                      f"usual paths for this family: {', '.join(paths)}"])
+    lines = [f"kernel: {target} branch on {base}"]
+    lines += [board_profile(family, b, work) for b in fam.get("boards", [])]
+    lines.append(f"usual paths for this family: {', '.join(paths)}")
+    return "\n".join(lines)
 
 
 def _next_number(archive: Path, limit: int) -> int:
@@ -322,7 +325,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     log.console.print(f"[bold cyan]AI assessment of {len(res.by('assess'))} commits[/]")
     cfg = ai_config()
     answers = assess(res.by("assess"), family, lock["KERNELBRANCH"], profile(family, target, lock["KERNELBRANCH"], chain,
-                     source.get("paths", [])), cfg, REPO_ROOT / ".cache" / "ai")
+                     source.get("paths", []), work), cfg, REPO_ROOT / ".cache" / "ai")
     from .assess import report as assess_report
 
     assess_report(res.by("assess"), answers)
@@ -344,7 +347,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     archive = target_dir(family, target) / "archive"
     queue = res.by("picked")
-    prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []))
+    prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
     dtbs = [b["dtb"] for b in fam.get("boards", [])]
     applied: list = []
     for attempt in range(1, 4):

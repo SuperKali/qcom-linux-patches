@@ -35,7 +35,7 @@ class AIConfig:
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide
-    prompt_version: str = "v1"
+    prompt_version: str = "v2"
     extra_headers: dict = field(default_factory=dict)
 
     @property
