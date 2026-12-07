@@ -5,8 +5,7 @@
 # Examples
 #   Anthropic   api: anthropic  base_url: https://api.anthropic.com       auth: x-api-key  model: claude-sonnet-5-5
 #   Z.ai GLM    api: anthropic  base_url: https://api.z.ai/api/anthropic  auth: bearer     model: glm-5.4       # default, for conflict resolution, review and build diagnosis
-models:              # faster, cheaper model for the repetitive tasks
-  triage: glm-5.3-flash
+models:              # per-task override; glm-5.3-flash reasoned 2-4x longer than glm-5.4 on the assessment
   summary: glm-5.3-flash
 #   OpenAI      api: openai     base_url: https://api.openai.com/v1       model: <model>   max_tokens_field: max_completion_tokens
 #   Any other   api: openai     base_url: <root including /v1>            model: <model>
@@ -16,8 +15,7 @@ api: anthropic
 base_url: https://api.z.ai/api/anthropic
 auth: bearer
 model: glm-5.4       # default, for conflict resolution, review and build diagnosis
-models:              # faster, cheaper model for the repetitive tasks
-  triage: glm-5.3-flash
+models:              # per-task override; glm-5.3-flash reasoned 2-4x longer than glm-5.4 on the assessment
   summary: glm-5.3-flash
 api_key_env: QLP_AI_API_KEY
 

@@ -13,7 +13,7 @@ from .ai.config import AIConfig
 from .ai.tasks import Task
 from .gitops import KERNEL_GIT
 
-BATCH = 15
+BATCH = 10
 MAX_DIFF_LINES = 80
 MAX_MESSAGE_LINES = 20
 TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
