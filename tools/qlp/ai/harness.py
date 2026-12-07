@@ -134,7 +134,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         if stop:
             return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
         try:
-            reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000), model=model,
+            reply = call(cfg, prompt.system, prompt.user, max_tokens=task.meta.get("max_tokens") or cfg.max_output_tokens.get(task.schema_name, 4000), model=model,
                          thinking=thinking, effort=effort)
         except providers.Deferred as e:
             return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)

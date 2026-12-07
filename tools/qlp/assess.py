@@ -14,7 +14,8 @@ from .ai.tasks import Task
 from .gitops import KERNEL_GIT
 
 BATCH = 10
-ESCALATE_BATCH = 5
+ESCALATE_BATCH = 3
+ESCALATE_TOKENS = 8000  # per commit: high effort used up to 7300 output tokens per commit on the first full run
 MAX_DIFF_LINES = 80
 MAX_MESSAGE_LINES = 20
 TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
@@ -61,7 +62,8 @@ def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
 def _ask(n: str, batch: list, commits: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path,
          effort: str | None = None):
     """One batch. Returns the items, "split" when the reply was cut at the output limit, or None to stop the run."""
-    task = Task("T6", prompt_version=cfg.prompt_version, id=f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}", meta={"shas": [c.sha for c in batch], "effort": effort}, fields={
+    task = Task("T6", prompt_version=cfg.prompt_version, id=f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}", meta={"shas": [c.sha for c in batch], "effort": effort,
+        "max_tokens": ESCALATE_TOKENS * len(batch) if effort else None}, fields={
         "FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
     res = harness.run(task, cfg, state)
     used = res.usage

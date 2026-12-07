@@ -23,6 +23,7 @@ api_key_env: QLP_AI_API_KEY
 max_calls_per_run: 60
 max_calls_per_day: 120
 max_prompt_kb: 60
+timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes
 context_lines: 20
 context_lines_retry: 80
 max_output_tokens:  # includes the reasoning tokens
@@ -41,6 +42,6 @@ effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (
   diagnose: high
   summary: low
 effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
-triage_escalate: high         # maybe or low-confidence answers are asked again at this effort
+triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, 3 per call, 8000 tokens each
 summaries: false     # the deterministic PR table is usually enough
 triage: true
