@@ -21,7 +21,8 @@ api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
 max_calls_per_run: 100   # review and the second assessment pass send one commit per call
-max_calls_per_day: 200
+max_calls_per_window: 200     # calls in the last window_hours, across runs
+window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
 parallel: 3              # calls in flight at once for one-commit jobs
 max_prompt_kb: 60
 timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes

@@ -25,7 +25,8 @@ class AIConfig:
     timeout_s: int = 600
     parallel: int = 3                   # AI calls in flight at once for one-commit jobs (review, second assessment pass)
     max_calls_per_run: int = 10
-    max_calls_per_day: int = 25
+    max_calls_per_window: int = 25      # calls in the rolling provider window
+    window_hours: int = 5               # Z.ai Coding Plan quota resets every 5 hours
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
     context_lines: int = 20             # lines around each conflict on the first try
     context_lines_retry: int = 80       # one retry when the model answers needs_context

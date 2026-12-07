@@ -227,10 +227,18 @@ def test_harness_retries_with_more_context(tmp_path):
     assert "int a;" not in model.prompts[0] and "int a;" in model.prompts[1]
 
 
-def test_harness_respects_daily_budget(tmp_path):
-    cfg = AIConfig(model="m", max_calls_per_day=0)
+def test_harness_respects_the_window_budget(tmp_path):
+    import datetime as dt
+
+    cfg = AIConfig(model="m", max_calls_per_window=0)
     out = harness.run(t1_task(), cfg, tmp_path, call=FakeModel())
-    assert out.status == "deferred" and "daily budget" in out.errors[0]
+    assert out.status == "deferred" and "in 5 hours" in out.errors[0]
+    log = tmp_path / "usage" / f"{dt.date.today():%Y-%m}.jsonl"
+    log.parent.mkdir(parents=True)
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=6)).isoformat(timespec="seconds")
+    new = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    log.write_text(f'{{"day": "x", "at": "{old}"}}\n{{"day": "x", "at": "{new}"}}\n{{"day": "x"}}\n')
+    assert harness.Budget(AIConfig(), log).in_window() == 1
 
 
 def test_harness_off_mode(tmp_path):

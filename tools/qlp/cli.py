@@ -157,7 +157,7 @@ def cmd_ai(a: argparse.Namespace) -> int:
 
     cfg = load_config()
     r = Report("AI settings", ["Setting", "Value"])
-    for key in ("mode", "api", "base_url", "auth", "model", "max_calls_per_run", "max_calls_per_day", "max_prompt_kb",
+    for key in ("mode", "api", "base_url", "auth", "model", "max_calls_per_run", "max_calls_per_window", "window_hours", "max_prompt_kb",
                 "context_lines", "context_lines_retry", "prompt_cache", "summaries", "triage", "prompt_version"):
         r.add(key, getattr(cfg, key))
     for name in ("triage", "review", "resolve", "summary", "diagnose"):

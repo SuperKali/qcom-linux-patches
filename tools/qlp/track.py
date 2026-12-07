@@ -296,7 +296,7 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
     ailog.table([("step", {}), ("calls", {"justify": "right"}), ("tokens out", {"justify": "right"}), ("time", {"justify": "right"}),
                  ("result", {})], rows, rounded=True)
     budget = Budget(cfg, state / "usage" / f"{dt.date.today():%Y-%m}.jsonl")
-    log.console.print(f"AI calls today [bold]{budget.today()}[/] of {cfg.max_calls_per_day}")
+    log.console.print(f"AI calls in the last {cfg.window_hours} hours [bold]{budget.in_window()}[/] of {cfg.max_calls_per_window}")
     plain = [[re.sub(r"\[/?[^\]]*\]", "", cell) for cell in row] for row in rows]
     ailog.step_summary("### " + f"{res.family}/{res.target} against {res.branch}\n\n| step | calls | tokens out | time | result |\n"
                        "|:--|--:|--:|--:|:--|\n" + "\n".join("| " + " | ".join(r) + " |" for r in plain) + "\n")

@@ -40,7 +40,8 @@ _RUN_CALLS = 0  # calls made by this process, shared by every Budget
 
 
 class Budget:
-    """Counts calls per run and per day. The daily log lives in the bot state, one JSON line per call."""
+    """Counts calls per run and in a rolling window that matches the provider quota (5 hours on the Z.ai Coding Plan).
+    The log lives in the bot state, one JSON line per call, one file per month."""
 
     def __init__(self, cfg: AIConfig, log: Path):
         self.cfg, self.log = cfg, log
@@ -49,22 +50,28 @@ class Budget:
     def run_calls(self) -> int:
         return _RUN_CALLS
 
-    def today(self) -> int:
-        if not self.log.exists():
-            return 0
-        day = dt.date.today().isoformat()
-        return sum(1 for line in self.log.read_text().splitlines() if line.startswith(f'{{"day": "{day}"'))
+    def in_window(self) -> int:
+        now = dt.datetime.now(dt.timezone.utc)
+        since = (now - dt.timedelta(hours=self.cfg.window_hours)).isoformat(timespec="seconds")
+        prev = self.log.with_name(f"{(now.replace(day=1) - dt.timedelta(days=1)):%Y-%m}.jsonl")
+        n = 0
+        for f in {prev, self.log}:
+            if f.exists():
+                for line in f.read_text().splitlines():
+                    m = re.search(r'"at": "([^"]+)"', line)
+                    n += bool(m and m.group(1) >= since)
+        return n
 
     def allow(self) -> str | None:
         if self.run_calls >= self.cfg.max_calls_per_run:
             return f"run budget of {self.cfg.max_calls_per_run} calls used"
-        if self.today() >= self.cfg.max_calls_per_day:
-            return f"daily budget of {self.cfg.max_calls_per_day} calls used"
+        if self.in_window() >= self.cfg.max_calls_per_window:
+            return f"budget of {self.cfg.max_calls_per_window} calls in {self.cfg.window_hours} hours used"
         return None
 
     def record(self, task: Task, reply: providers.Reply) -> None:
         global _RUN_CALLS
-        entry = {"day": dt.date.today().isoformat(), "task": task.id, "type": task.type, "model": reply.model,
+        entry = {"day": dt.date.today().isoformat(), "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "task": task.id, "type": task.type, "model": reply.model,
                  **reply.usage, "seconds": reply.duration_s}
         with _LOCK:
             _RUN_CALLS += 1

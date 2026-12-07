@@ -88,7 +88,7 @@ The key is read from the variable named in `api_key_env` and is never written to
 - Answers are cached by input, so a rolling PR does not ask the same question twice.
 - Each task picks its own model and reasoning effort in `ai.yaml`. Assessment runs at `low`, and only the commits it leaves unclear are asked again at `high`. Review runs at `high` and only `block` verdicts are looked at again at `max`, one per call. A `concern` names code the model could not see, and more reasoning does not change that. Review sends the whole function around each change when the patch is short enough. Conflict resolution runs at `max`. The output limit counts the reasoning too. Review and the second assessment pass send one commit per call, 3 at a time, so a reply that runs out of tokens only costs that commit. A review cut at the limit is asked again at `low` and marked as a quick look.
 - `./qlp ai-probe` (or the AI probe workflow) sends one fixed batch with several settings and prints tokens, time and decisions, so a change of provider or model can be measured before it is trusted.
-- Each task type has its own output limit, and runs stop at `max_calls_per_run` and `max_calls_per_day`. When a provider rate-limits, the task waits for the next run.
+- Each task type has its own output limit, and runs stop at `max_calls_per_run` and at `max_calls_per_window` calls in the last `window_hours` hours, 5 like the Z.ai quota. When a provider rate-limits, the task waits for the next run.
 
 `./qlp ai` prints the current settings and the size of each prompt.
 
