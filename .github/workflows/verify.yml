@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Set up the log file
+        run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
+
       - name: Fetch armbian/build
         run: |
           git clone --quiet --filter=blob:none --no-checkout https://github.com/armbian/build.git ../armbian-build
@@ -39,7 +42,9 @@ jobs:
         env:
           QLP_ARMBIAN: ../armbian-build
           QLP_ARMBIAN_REF: upstream/main
-        run: python -m pytest -q tests
+        run: |
+          set -o pipefail
+          python -m pytest -q --color=yes tests 2>&1 | tee -a "$QLP_LOG_FILE"
 
       - name: Compare with armbian/build
         run: |
@@ -54,6 +59,11 @@ jobs:
 
       - name: Lint published text
         run: ./qlp lint-prose README.md tools/qlp/ai/prompts/*.md
+
+      - name: Upload the full log
+        if: always()
+        continue-on-error: true
+        run: ./qlp paste "$QLP_LOG_FILE" --title "tests and round trip"
 
   apply:
     name: Apply ${{ matrix.family }}/${{ matrix.target }}
@@ -81,5 +91,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Set up the log file
+        run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
+
       - name: Apply the series on its base
         run: ./qlp apply-check --family ${{ matrix.family }} --target ${{ matrix.target }} --verbose
+
+      - name: Upload the full log
+        if: always()
+        continue-on-error: true
+        run: ./qlp paste "$QLP_LOG_FILE" --title "apply ${{ matrix.family }}/${{ matrix.target }}"
