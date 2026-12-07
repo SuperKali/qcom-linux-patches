@@ -197,6 +197,28 @@ def cmd_pr(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_changes(a: argparse.Namespace) -> int:
+    import json
+    import os
+
+    from .changes import changed_files, plan
+
+    p = plan(changed_files(a.base, a.head))
+    r = Report("Jobs this change needs", ["Job", "Runs", "Why"])
+    r.add("Tests and round trip", "yes" if p["tests"] else "no", "code, tests or patches changed" if p["tests"] else "nothing it covers changed")
+    r.add("Lint published text", "yes" if p["lint"] else "no", "README or prompts changed" if p["lint"] else "no published text changed")
+    r.add("Apply", str(len(p["apply"])), ", ".join(f"{t['family']}/{t['target']}" for t in p["apply"]) or "no patch changed")
+    r.note(f"Changed files: {p['files']}")
+    r.print()
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"apply={json.dumps(p['apply'])}\n")
+            f.write(f"has_apply={'true' if p['apply'] else 'false'}\n")
+            f.write(f"tests={'true' if p['tests'] else 'false'}\n")
+            f.write(f"lint={'true' if p['lint'] else 'false'}\n")
+    return 0
+
+
 def cmd_paste(a: argparse.Namespace) -> int:
     import os
 
@@ -262,6 +284,10 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--log-url", metavar="URL", help="full log link for the PR body")
     sp.add_argument("--push-url", required=True, metavar="URL", help="authenticated remote to push the bot branch to")
     sp.set_defaults(fn=cmd_pr)
+    sp = sub.add_parser("changes", help="Decide which Verify jobs a change needs.")
+    sp.add_argument("--base", help="base commit (empty or zeros means check everything)")
+    sp.add_argument("--head", default="HEAD")
+    sp.set_defaults(fn=cmd_changes)
     sp = sub.add_parser("paste", help="Upload a log file to the paste server, colors kept and secrets redacted.")
     sp.add_argument("file", metavar="FILE")
     sp.add_argument("--title", help="label for the job summary link")

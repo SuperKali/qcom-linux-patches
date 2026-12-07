@@ -93,9 +93,15 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
              f"Backport of {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} "
              f"from {res['branch']} into the {fam} {tgt} series.", "--trailer", SOB)
 
+    from .docs import update_readme
+
+    if update_readme():
+        _git("add", "README.md")
+        _git("commit", "-q", "-m", "README: refresh the board table", "--trailer", SOB)
+
     remote = f"refs/remotes/origin/{branch}"
     subprocess.run(["git", "fetch", "-q", push_url, f"+refs/heads/{branch}:{remote}"], cwd=REPO_ROOT, capture_output=True)
-    same = subprocess.run(["git", "diff", "--quiet", remote, "HEAD", "--", "families"], cwd=REPO_ROOT).returncode == 0
+    same = subprocess.run(["git", "diff", "--quiet", remote, "HEAD", "--", "families", "README.md"], cwd=REPO_ROOT).returncode == 0
     existing = _gh("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number")
     if same and existing:
         log.ok(f"#{existing} already has these patches, nothing to push")
