@@ -57,9 +57,9 @@ def test_paste_uploads_redacted(tmp_path, monkeypatch):
             return False
 
     def fake(req, timeout):
-        seen["url"], seen["data"] = req.full_url, req.data.decode()
+        seen["url"], seen["data"], seen["ua"] = req.full_url, req.data.decode(), req.get_header("User-agent")
         return Resp(b"https://paste.superkali.me/abc\n")
     monkeypatch.setattr("urllib.request.urlopen", fake)
     assert log.paste(str(path)) == "https://paste.superkali.me/abc"
-    assert seen["url"] == "https://paste.superkali.me/log"
+    assert seen["url"] == "https://paste.superkali.me/log" and seen["ua"] == "qlp/1.0"
     assert "\x1b[31m" in seen["data"] and SECRET not in seen["data"]

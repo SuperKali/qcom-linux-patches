@@ -174,7 +174,11 @@ def cmd_access_check(a: argparse.Namespace) -> int:
 def cmd_paste(a: argparse.Namespace) -> int:
     import os
 
-    url = log.paste(a.file)
+    try:
+        url = log.paste(a.file)
+    except OSError as e:
+        log.warn(f"log upload failed: {e}", title="qlp paste")
+        return 1
     console.print(f"[bold]Full log:[/] {url}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:

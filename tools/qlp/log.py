@@ -171,6 +171,7 @@ def paste(path: str, url: str = PASTE_URL) -> str:
     """Upload a log (ANSI kept, secrets redacted) and return its URL."""
     with open(path, encoding="utf-8", errors="replace") as f:
         data = redact(f.read()).encode()
-    req = urllib.request.Request(url, data=data, headers={"content-type": "text/plain; charset=utf-8"})
+    # The paste server rejects the anonymous urllib agent, so qlp names itself.
+    req = urllib.request.Request(url, data=data, headers={"content-type": "text/plain; charset=utf-8", "user-agent": "qlp/1.0"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return r.read().decode().strip()
