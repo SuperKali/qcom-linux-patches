@@ -8,6 +8,7 @@ sources:
   - https://dl.radxa.com/dragon/q6a/hw/radxa_dragon_q6a_schematic_v1.21.pdf
   - https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
   - https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - Armbian lab board Dragon Q6A 01, kernel 7.0.11-vendor, checked 2026-12-07
 components:
   - role: SoC
     part: Qualcomm QCS6490 (kodiak / sc7280 family), Adreno 643
@@ -31,7 +32,7 @@ components:
     part: Realtek RTL8111K 1 GbE (shared RTL8125 footprint)
     bus: PCIe0 x1
     linux: r8169
-    notes: docs say Gigabit; the footprint also takes RTL8125, r8169 drives both; PoE needs an external HAT
+    notes: lab board, r8169 reports RTL8168h/8111h XID 541 (1 GbE, 8111H/K family, not RTL8125); PoE needs an external HAT
     source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
   - role: M.2 M-key 2230
     part: NVMe slot, PCIe Gen3 x2
@@ -87,7 +88,7 @@ components:
   - role: SPI NOR boot flash
     part: 32 MB QSPI NOR (UEFI)
     linux: winbond,w25q256 on qspi in mainline; vendor drops the node and reaches it through a qcom SCM storage MTD driver
-    notes: schematic symbol reads W25Q64FW (8 MB), docs and DT say 32 MB; size comes from TrustZone via SCM; /dev/mtd0 disappears with Hypervisor Override on
+    notes: lab board, qcom_scm_storage reports 33554432 bytes (32 MB), the schematic W25Q64FW symbol is wrong; /dev/mtd0 disappears with Hypervisor Override on
     source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
   - role: RTC
     part: RS4C411ZAE
