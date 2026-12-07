@@ -1,0 +1,146 @@
+"""Run one AI task: cache, budget, single call, parse, deterministic checks."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .. import prose
+from . import providers
+from .config import AIConfig
+from .guards import GuardReport, check_resolution
+from .tasks import RESOLVE, Task, parse_reply, render
+
+
+@dataclass
+class Outcome:
+    status: str  # resolved | needs_prereq | needs_context | obsolete | cannot_resolve | ok | needs_human | deferred
+    data: dict | None = None
+    errors: list[str] = field(default_factory=list)
+    report: GuardReport | None = None
+    usage: dict = field(default_factory=dict)
+    calls: int = 0
+    cached: bool = False
+
+
+class Budget:
+    """Counts calls per run and per day. The daily log lives in the bot state, one JSON line per call."""
+
+    def __init__(self, cfg: AIConfig, log: Path):
+        self.cfg, self.log, self.run_calls = cfg, log, 0
+
+    def today(self) -> int:
+        if not self.log.exists():
+            return 0
+        day = dt.date.today().isoformat()
+        return sum(1 for line in self.log.read_text().splitlines() if line.startswith(f'{{"day": "{day}"'))
+
+    def allow(self) -> str | None:
+        if self.run_calls >= self.cfg.max_calls_per_run:
+            return f"run budget of {self.cfg.max_calls_per_run} calls used"
+        if self.today() >= self.cfg.max_calls_per_day:
+            return f"daily budget of {self.cfg.max_calls_per_day} calls used"
+        return None
+
+    def record(self, task: Task, reply: providers.Reply) -> None:
+        self.run_calls += 1
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"day": dt.date.today().isoformat(), "task": task.id, "type": task.type, "model": reply.model,
+                 **reply.usage, "seconds": reply.duration_s}
+        with self.log.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def _post_check(task: Task, data: dict, out: Outcome) -> None:
+    if task.type in RESOLVE:
+        out.report = check_resolution(task.files, data, task.allowed_write, task.meta.get("upstream_patch", ""))
+        if data["status"] != "resolved":
+            out.status = data["status"]
+        else:
+            out.status = "resolved" if out.report.passed else "needs_human"
+        return
+    out.status = "ok"
+    if task.type == "T4":
+        for line in data["lines"]:
+            issues = prose.lint(line["text"])
+            if issues:
+                out.errors.append(f"summary for {line['sha'][:12]} dropped: {issues[0]}")
+                line["text"] = ""
+    if task.type in ("T4", "T6"):
+        expected = task.meta.get("shas")
+        key = "lines" if task.type == "T4" else "items"
+        got = [i["sha"] for i in data[key]]
+        if expected is not None and got != list(expected):
+            out.status = "needs_human"
+            out.errors.append("reply does not list the input commits in order, ignored")
+
+
+def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> Outcome:
+    if cfg.mode == "off":
+        return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
+    cache = state_dir / "cache" / f"{task.cache_key(cfg.model)}.json"
+    if cache.exists():
+        saved = json.loads(cache.read_text())
+        out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True)
+        if out.data:
+            _post_check(task, out.data, out)
+        return out
+
+    budget = Budget(cfg, state_dir / "usage" / f"{dt.date.today():%Y-%m}.jsonl")
+    contexts = [cfg.context_lines] + ([cfg.context_lines_retry] if task.type in RESOLVE and task.files else [])
+    out, data, parse_retry = Outcome("needs_human"), None, True
+    i = 0
+    while i < len(contexts):
+        task.context_lines = contexts[i]
+        prompt = render(task)
+        size_kb = len(prompt.user.encode()) // 1024
+        if size_kb > cfg.max_prompt_kb:
+            out.errors.append(f"prompt is {size_kb} KB, over the {cfg.max_prompt_kb} KB limit, resolve by hand")
+            break
+        stop = budget.allow()
+        if stop:
+            return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
+        try:
+            reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000))
+        except providers.Deferred as e:
+            return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)
+        except providers.ProviderError as e:
+            out.errors.append(str(e))
+            break
+        budget.record(task, reply)
+        out.calls += 1
+        for k, v in reply.usage.items():
+            out.usage[k] = out.usage.get(k, 0) + v
+        data, errors = parse_reply(task, reply.text)
+        if errors:
+            out.errors = errors + (["reply hit the output token limit"] if reply.truncated else [])
+            if parse_retry and not reply.truncated:
+                parse_retry = False
+                continue
+            data = None
+            break
+        out.errors = []
+        if task.type in RESOLVE and data["status"] == "needs_context" and i + 1 < len(contexts):
+            i += 1
+            continue
+        break
+
+    if data:
+        out.data = data
+        _post_check(task, data, out)
+    if out.data:  # failures without a reply are not cached, so the next run retries them
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"status": out.status, "data": out.data, "errors": out.errors}))
+    return out
+
+
+def report_dict(out: Outcome) -> dict:
+    """Plain data for the PR body and the step summary."""
+    d = {"status": out.status, "calls": out.calls, "cached": out.cached, "usage": out.usage, "errors": out.errors}
+    if out.report:
+        d["checks"] = [asdict(f) for f in out.report.findings]
+        d["novel_lines"] = out.report.novel_lines
+        d["metrics"] = out.report.metrics
+    return d

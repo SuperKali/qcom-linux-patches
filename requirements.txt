@@ -1,0 +1,10 @@
+# Same pins as armbian/build requirements.txt for the vendored modules
+unidiff == 1.0.1
+GitPython == 3.2.1
+gitdb == 4.0.12
+smmap == 5.0.3
+unidecode == 1.4.0
+PyYAML == 6.0.4
+rich == 15.0.0
+Pygments == 2.21.0
+pytest == 8.4.2

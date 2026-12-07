@@ -1,0 +1,83 @@
+"""Single-turn calls to any Anthropic-compatible or OpenAI-compatible endpoint, stdlib only."""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+
+from .config import AIConfig
+
+DEFER_CODES = (408, 429, 500, 502, 503, 504, 529)
+
+
+class ProviderError(Exception):
+    """Unexpected failure: the task goes to needs-human."""
+
+
+class Deferred(ProviderError):
+    """Rate limit, quota, overload or network: retry on a later run, not a failure."""
+
+
+@dataclass
+class Reply:
+    text: str
+    model: str
+    usage: dict = field(default_factory=dict)  # normalized: input, output, cached
+    duration_s: float = 0.0
+    truncated: bool = False
+
+
+def _post(url: str, headers: dict, body: dict, timeout: int) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:300]
+        low = detail.lower()
+        if e.code in DEFER_CODES or "quota" in low or "rate limit" in low:
+            raise Deferred(f"HTTP {e.code}: {detail}") from None
+        raise ProviderError(f"HTTP {e.code}: {detail}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise Deferred(f"network: {e}") from None
+
+
+def _usage(api: str, u: dict) -> dict:
+    if api == "anthropic":
+        return {"input": u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0),
+                "output": u.get("output_tokens", 0), "cached": u.get("cache_read_input_tokens", 0)}
+    return {"input": u.get("prompt_tokens", 0), "output": u.get("completion_tokens", 0),
+            "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)}
+
+
+def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000) -> Reply:
+    if not cfg.api_key:
+        raise ProviderError(f"{cfg.api_key_env} is not set")
+    if not cfg.model:
+        raise ProviderError("no model configured, set model in ai.yaml or QLP_AI_MODEL")
+    start = time.monotonic()
+    base = cfg.base_url.rstrip("/")
+    if cfg.api == "anthropic":
+        auth = {"x-api-key": cfg.api_key} if cfg.auth == "x-api-key" else {"authorization": f"Bearer {cfg.api_key}"}
+        sys_block = {"type": "text", "text": system}
+        if cfg.prompt_cache:
+            sys_block["cache_control"] = {"type": "ephemeral"}
+        data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers},
+                     {"model": cfg.model, "max_tokens": max_tokens, "system": [sys_block],
+                      "messages": [{"role": "user", "content": prompt}]}, cfg.timeout_s)
+        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        truncated = data.get("stop_reason") == "max_tokens"
+    else:
+        body = {"model": cfg.model, cfg.max_tokens_field: max_tokens,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+        if cfg.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s)
+        choice = (data.get("choices") or [{}])[0]
+        text = (choice.get("message") or {}).get("content") or ""
+        truncated = choice.get("finish_reason") == "length"
+    return Reply(text=text, model=data.get("model", cfg.model), usage=_usage(cfg.api, data.get("usage") or {}),
+                 duration_s=round(time.monotonic() - start, 1), truncated=truncated)

@@ -1,0 +1,62 @@
+"""AI settings: ai.yaml in the repo root, overridable with QLP_AI_* environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+import yaml
+
+from ..layout import REPO_ROOT
+
+CONFIG_FILE = REPO_ROOT / "ai.yaml"
+ENV = {"QLP_AI_MODE": "mode", "QLP_AI_API": "api", "QLP_AI_BASE_URL": "base_url", "QLP_AI_MODEL": "model", "QLP_AI_AUTH": "auth"}
+
+
+@dataclass
+class AIConfig:
+    mode: str = "local"                 # ci | local | off
+    api: str = "anthropic"              # anthropic (Messages API) | openai (Chat Completions)
+    base_url: str = "https://api.anthropic.com"  # anthropic: root without /v1, openai: root including the version
+    auth: str = "x-api-key"             # x-api-key | bearer
+    model: str = ""
+    api_key_env: str = "QLP_AI_API_KEY"  # name of the variable holding the key, never the key itself
+    timeout_s: int = 600
+    max_calls_per_run: int = 10
+    max_calls_per_day: int = 25
+    max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
+    context_lines: int = 20             # lines around each conflict on the first try
+    context_lines_retry: int = 80       # one retry when the model answers needs_context
+    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 1500, "diagnose": 1000, "triage": 3000})
+    max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
+    prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
+    json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
+    summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
+    triage: bool = True                 # T6 relevance triage of commits the filters could not decide
+    prompt_version: str = "v1"
+    extra_headers: dict = field(default_factory=dict)
+
+    @property
+    def api_key(self) -> str:
+        return os.environ.get(self.api_key_env, "")
+
+    @property
+    def provider_label(self) -> str:
+        return f"{self.api}:{self.model or '?'}"
+
+
+def load_config() -> AIConfig:
+    data: dict = {}
+    if CONFIG_FILE.exists():
+        data = yaml.safe_load(CONFIG_FILE.read_text()) or {}
+    unknown = set(data) - set(AIConfig.__dataclass_fields__)
+    if unknown:
+        raise SystemExit(f"ai.yaml: unknown keys {', '.join(sorted(unknown))}")
+    cfg = AIConfig(**data)
+    for var, attr in ENV.items():
+        if os.environ.get(var):
+            setattr(cfg, attr, os.environ[var])
+    for attr, allowed in (("mode", ("ci", "local", "off")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
+        if getattr(cfg, attr) not in allowed:
+            raise SystemExit(f"ai.yaml: {attr} must be one of {', '.join(allowed)}, not {getattr(cfg, attr)!r}")
+    return cfg

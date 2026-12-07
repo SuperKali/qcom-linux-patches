@@ -1,0 +1,36 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# qlp working data: kernel object cache, worktrees, compile output
+.cache/
+out/
+.ccache/
+
+# Leftovers from GNU patch and merges
+*.orig
+*.rej
+*.porig
+
+# Secrets: GitHub App private key, provider API keys
+*.pem
+*.key
+.env
+.env.*
+
+# Local AI runs and downloaded CI bundles
+ai-results/
+ai-bundles/
+.codex/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store

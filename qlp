@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run the qlp CLI, preferring the repo venv when present.
+here=$(dirname "$(readlink -f "$0")")
+py="$here/.venv/bin/python"
+[ -x "$py" ] || py=python3
+PYTHONPATH="$here/tools" exec "$py" -m qlp.cli "$@"

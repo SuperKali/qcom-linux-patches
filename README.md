@@ -1,0 +1,149 @@
+<div align="center">
+
+# qcom-linux-patches
+
+Linux kernel patches, device tree overlays and kernel configs<br>
+for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build).
+
+[![Verify](https://github.com/SuperKali/qcom-linux-patches/actions/workflows/verify.yml/badge.svg)](https://github.com/SuperKali/qcom-linux-patches/actions/workflows/verify.yml)
+[![License: GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
+
+</div>
+
+## Boards
+
+<!-- boards:start -->
+| SoC | Boards | Branch | Base | Patches | Overlays |
+|:--|:--|:--|:--|--:|--:|
+| **qcs6490** | Radxa Dragon Q6A | edge | `v7.3.1` | 120 | 37 |
+|  |  | vendor | `linux-7.0.11` (radxa/kernel) | 5 | 37 |
+| **qrb2210** | Arduino UNO Q | edge | `v7.3.1` | 49 | - |
+|  |  | u-boot | `qcom-mainline` (arduino/u-boot) | 2 | - |
+| **sc8280xp** | Radxa Dragon Q8B<br>Lenovo ThinkPad X13s | edge | `linux-7.3.y` | 97 | 22 |
+|  |  | vendor | `linux-7.0.11` (radxa/kernel) | 2 | 22 |
+| **sm8750** | AYN Odin 3<br>Lenovo Y700 Gen4 | edge | `v7.3.7` | 111 | - |
+
+<sub>Imported from armbian/build `05cb2c327a4f`. Run `./qlp docs` to refresh this table.</sub>
+<!-- boards:end -->
+
+## How it works
+
+![qcom-linux-patches pipeline](docs/images/pipeline.png)
+
+Every file here is a 1:1 copy of what armbian/build ships, so a series moves between the two repos without any conversion. `qlp check` compares the two on every push.
+
+A daily job will follow the trees these patches come from: Radxa, Arduino, ROCKNIX, the Radxa and Arduino overlays, Linux stable and the kernel mailing lists. New commits that apply cleanly become a pull request here, one per board family and branch. Conflicts and unclear cases go through the AI step below, and nothing is merged without my review. After a merge the job prepares a branch on my armbian/build fork, and I open the Armbian pull request myself.
+
+## AI assistance
+
+The AI helps where plain git gets stuck. It never decides on its own what gets merged: every answer goes through deterministic checks first, and then through my review.
+
+| Task | When it runs | What it returns |
+|:--|:--|:--|
+| T1 Cherry-pick conflict | an upstream commit conflicts with our series | the resolved hunks |
+| T2 Overlay merge | the vendor changed an overlay we also changed | the merged overlay |
+| T3 Base bump | one of our patches stops applying on a newer kernel | the refreshed patch, or "obsolete" |
+| T4 PR summary | optional, off by default | one line per commit, with risk and a test hint |
+| T5 Build failure | a backport applies but does not compile | likely cause, fix options, next steps |
+| T6 Relevance triage | a commit touches files outside our usual paths | take, skip or maybe, with a reason |
+
+Every answer also lists the problems it found, how to fix each one, and the tests worth running on the board. Those end up in the pull request.
+
+Relevance is decided in two steps. A commit is taken without asking the AI when it touches our board files or uses a compatible string from our device trees. It is skipped when it only touches other architectures or other vendors. Only the commits left in between go to T6, in one batch with subjects, file lists and the first lines of each message.
+
+The checks that run after every resolution, without the API key:
+
+- the reply must match the JSON schema and answer every conflict hunk, and only those
+- no conflict markers left, no file outside the conflicted ones, no path that escapes the tree
+- every written line must come from one side of the conflict or from the upstream patch, and the rest is listed in the PR (more than three such lines rejects the answer)
+- the result must be close in size and content to what the upstream commit changes
+
+After that, the series must still apply with GNU `patch` and the touched code must compile.
+
+A resolved conflict keeps the original author and gets a `[SuperKali: resolved context conflict in <file>]` note, the way stable backports do.
+
+### Providers
+
+Any endpoint that speaks the Anthropic Messages API or the OpenAI Chat Completions API works. Switching is a change in `ai.yaml`, or in the `QLP_AI_*` variables in CI.
+
+| Provider | `api` | `base_url` |
+|:--|:--|:--|
+| Anthropic Claude | `anthropic` | `https://api.anthropic.com` |
+| Z.ai GLM | `anthropic` | `https://api.z.ai/api/anthropic` |
+| OpenAI | `openai` | `https://api.openai.com/v1` |
+| Anything compatible | `openai` | the endpoint root, `/v1` included |
+
+The key is read from the variable named in `api_key_env` and is never written to a file.
+
+### Token use
+
+- The model sees each conflict with about 20 lines of context, not the whole file, and sends back only the replacement for each hunk. If that is not enough it says so and gets one retry with 80 lines.
+- The rules, the conflict format and the schema form a fixed prefix of about 1,500 tokens that providers can cache. The data comes after it.
+- The upstream patch is trimmed to the conflicted files, without diffstat or index lines.
+- Answers are cached by input, so a rolling PR does not ask the same question twice.
+- Each task type has its own output limit, and runs stop at `max_calls_per_run` and `max_calls_per_day`. When a provider rate-limits, the task waits for the next run.
+
+`./qlp ai` prints the current settings and the size of each prompt.
+
+## Pull request labels
+
+| Group | Labels |
+|:--|:--|
+| Kind | `backport`, `bump`, `overlay`, `fixes`, `drop`, `armbian-import`, `upstream-status` |
+| Where | `family: <soc>`, `target: edge`, `target: vendor`, `target: u-boot` |
+| Source | `source: radxa`, `source: arduino`, `source: rocknix`, `source: overlays`, `source: stable`, `source: mainline`, `source: lore` |
+| Review | `needs-human`, `ai-resolved`, `ai-picked`, `deferred` |
+| Risk | `risk: high`, `risk: medium`, `risk: low` |
+
+Every bot PR also gets `bot`. `./qlp labels --repo SuperKali/qcom-linux-patches` creates or updates them all with their colors and descriptions.
+
+## Layout
+
+```text
+families/
+└── <family>/
+    ├── family.yaml           boards, Armbian branches and upstream sources
+    ├── armbian.lock.yaml     generated: armbian/build commit, KERNELBRANCH, patch dir, config
+    ├── targets/
+    │   └── <branch>/
+    │       ├── archive/      = patch/kernel/archive/<dir>/  (patches, overlay/, dt/)
+    │       └── kernel.config = config/kernel/linux-<family>-<branch>.config
+    └── u-boot/archive/       = patch/u-boot/<dir>/  (only where U-Boot is patched)
+tools/qlp/                    the qlp command line
+tools/qlp/ai/                 prompts, response schemas, checks and provider calls
+ai.yaml                       AI provider, model and limits
+tests/                        unit and round-trip tests
+```
+
+Don't edit `armbian.lock.yaml` by hand. `qlp import` writes it.
+
+## Usage
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```
+
+| Command | What it does |
+|:--|:--|
+| `./qlp import --armbian <clone>` | Copy every family from armbian/build (`upstream/main` by default) |
+| `./qlp check --armbian <clone>` | Fail if anything differs from armbian/build, byte for byte |
+| `./qlp export --dest <checkout>` | Write the files back into an armbian/build checkout |
+| `./qlp apply-check` | Apply each series on its base with GNU `patch -N`, as Armbian does |
+| `./qlp docs` | Refresh the board table in this README |
+| `./qlp ai` | Show the AI settings and prompt sizes |
+| `./qlp labels` | Show the PR labels, `--repo` to sync them |
+| `./qlp lint-prose <file>` | Check text for em dashes, semicolons, emoji and chatbot wording |
+
+The repo commands take `--family <name>` (repeatable) to work on one family only.
+
+`apply-check` fetches the kernel bases from GitHub mirrors (gregkh/linux, radxa/kernel) and only applies the family series. Armbian also applies a few extra driver patches first, so a full Armbian build is still the real test.
+
+Run the tests with:
+
+```sh
+QLP_ARMBIAN=<armbian/build clone> .venv/bin/python -m pytest -q tests
+```
+
+## License
+
+[GPL-2.0](LICENSE), same as the kernel. Every patch keeps its original author and Signed-off-by.

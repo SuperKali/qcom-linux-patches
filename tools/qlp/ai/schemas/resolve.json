@@ -1,0 +1,148 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "resolutions",
+    "prerequisites",
+    "notes",
+    "semantic_changes",
+    "problems",
+    "test_plan",
+    "suggestions",
+    "confidence"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "resolved",
+        "needs_prereq",
+        "needs_context",
+        "obsolete",
+        "cannot_resolve"
+      ]
+    },
+    "resolutions": {
+      "type": "array",
+      "maxItems": 60,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "hunk",
+          "text"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "hunk": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 200000
+          }
+        }
+      }
+    },
+    "prerequisites": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "maxLength": 200
+      }
+    },
+    "notes": {
+      "type": "array",
+      "maxItems": 60,
+      "items": {
+        "type": "string",
+        "maxLength": 300
+      }
+    },
+    "semantic_changes": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "problems": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "message",
+          "fix"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "fix": {
+            "type": "string",
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "test_plan": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "check"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "build",
+              "boot",
+              "hardware",
+              "runtime",
+              "regression"
+            ]
+          },
+          "check": {
+            "type": "string",
+            "maxLength": 250
+          }
+        }
+      }
+    },
+    "suggestions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "maxLength": 250
+      }
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    }
+  }
+}

@@ -1,0 +1,85 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests and round trip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch armbian/build
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/armbian/build.git ../armbian-build
+          git -C ../armbian-build remote rename origin upstream
+
+      - name: Run unit tests
+        env:
+          QLP_ARMBIAN: ../armbian-build
+          QLP_ARMBIAN_REF: upstream/main
+        run: python -m pytest -q tests
+
+      - name: Compare with armbian/build
+        run: |
+          ./qlp check --armbian ../armbian-build --ref upstream/main \
+            || echo "::warning title=Out of sync::The families differ from armbian/build main and need a reconcile."
+
+      - name: Check the README table
+        run: |
+          ./qlp docs
+          git diff --exit-code README.md \
+            || { echo "::error title=README out of date::Run ./qlp docs and commit the result."; exit 1; }
+
+      - name: Lint published text
+        run: ./qlp lint-prose README.md tools/qlp/ai/prompts/*.md
+
+  apply:
+    name: Apply ${{ matrix.family }}/${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { family: qcs6490, target: edge }
+          - { family: qcs6490, target: vendor }
+          - { family: sc8280xp, target: edge }
+          - { family: sc8280xp, target: vendor }
+          - { family: sm8750, target: edge }
+          - { family: qrb2210, target: edge }
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Apply the series on its base
+        run: ./qlp apply-check --family ${{ matrix.family }} --target ${{ matrix.target }} --verbose

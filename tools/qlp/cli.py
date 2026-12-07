@@ -1,0 +1,181 @@
+"""qlp command line."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .armbian import ArmbianRepo
+from .importer import export_family, import_family, load_lock, roundtrip_diff
+from .layout import all_families
+from .report import Report, console
+
+APPLY_NOTE = "Only the family series is applied. Armbian also applies extra driver patches first."
+
+
+def _families(arg: list[str] | None) -> list[str]:
+    fams = arg or all_families()
+    unknown = set(fams) - set(all_families())
+    if unknown:
+        raise SystemExit(f"unknown families: {', '.join(sorted(unknown))}")
+    return fams
+
+
+def cmd_import(a: argparse.Namespace) -> int:
+    repo = ArmbianRepo(a.armbian, a.ref)
+    r = Report(f"Import from armbian/build {repo.sha[:12]}", ["Family", "Branch", "Base", "Patch dir"])
+    for fam in _families(a.family):
+        lock = import_family(repo, fam)
+        for target, info in lock["targets"].items():
+            r.add(fam, target, info["KERNELBRANCH"], info["KERNELPATCHDIR"])
+        if lock.get("uboot"):
+            r.add(fam, "u-boot", lock["uboot"]["BOOTBRANCH"], lock["uboot"]["BOOTPATCHDIR"])
+    r.print()
+    return 0
+
+
+def cmd_export(a: argparse.Namespace) -> int:
+    r = Report(f"Export to {a.dest}", ["Family", "Changed files"], right=("Changed files",))
+    details: list[str] = []
+    for fam in _families(a.family):
+        changed = export_family(fam, Path(a.dest))
+        r.add(fam, len(changed))
+        details += changed
+    r.print()
+    for c in details:
+        console.print(f"  [dim]{c}[/]")
+    return 0
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    repo = ArmbianRepo(a.armbian, a.ref)
+    r = Report(f"Round trip against armbian/build {repo.sha[:12]}", ["Family", "Result", "Differences"], right=("Differences",))
+    problems_all: list[str] = []
+    for fam in _families(a.family):
+        problems = roundtrip_diff(repo, fam)
+        r.add(fam, "identical" if not problems else "differs", len(problems))
+        problems_all += problems
+    r.print()
+    for p in problems_all:
+        console.print(f"  [red]{p}[/]")
+    return 1 if problems_all else 0
+
+
+def cmd_apply_check(a: argparse.Namespace) -> int:
+    from .apply import apply_series
+    from .gitops import fetch_base, worktree
+
+    cols = ["Target", "Base", "Commit", "Patches", "Applied", "Fuzz", "Failed", "Result"]
+    r = Report("Apply check", cols, right=("Patches", "Applied", "Fuzz", "Failed"))
+    r.note(APPLY_NOTE)
+    issues: list[tuple[str, str, list[str]]] = []
+    for fam in _families(a.family):
+        for target, info in load_lock(fam)["targets"].items():
+            if a.target and target not in a.target:
+                continue
+            with console.status(f"{fam}/{target}: fetching {info['KERNELBRANCH']}"):
+                sha = fetch_base(info.get("KERNELSOURCE"), info["KERNELBRANCH"])
+                res = apply_series(fam, target, worktree(f"{fam}-{target}", sha))
+            fuzz = sum(1 for t in res.problems.values() if "needs_rebase" in t)
+            r.add(f"{fam}/{target}", info["KERNELBRANCH"].partition(":")[2], sha[:12], res.total, res.applied,
+                  fuzz, len(res.failed), "fail" if res.failed else ("warn" if fuzz else "ok"))
+            issues += [(f"{fam}/{target}", n, t) for n, t in res.problems.items()]
+    r.print()
+    if issues and a.verbose:
+        d = Report("Patches with problems", ["Target", "Patch", "Problems"])
+        for tgt, name, tags in issues:
+            d.add(tgt, name, ", ".join(tags))
+        d.print()
+    elif issues:
+        console.print("[dim]Run with --verbose to list each patch.[/]")
+    return 1 if any({"failed_apply", "missing_file"} & set(t) for _, _, t in issues) else 0
+
+
+def cmd_docs(a: argparse.Namespace) -> int:
+    from .docs import update_readme
+
+    console.print("README.md updated" if update_readme() else "README.md already up to date")
+    return 0
+
+
+def cmd_lint_prose(a: argparse.Namespace) -> int:
+    from .prose import lint
+
+    bad = 0
+    for path in a.files:
+        for problem in lint(Path(path).read_text()):
+            console.print(f"[red]{path}[/] {problem}")
+            bad += 1
+    console.print(f"{bad} problems" if bad else "[green]clean[/]")
+    return 1 if bad else 0
+
+
+def cmd_labels(a: argparse.Namespace) -> int:
+    from .labels import definitions, sync
+
+    r = Report("Pull request labels", ["Label", "Color", "Description"])
+    for name, (color, desc) in definitions().items():
+        r.add(name, f"#{color}", desc)
+    r.print()
+    if a.repo:
+        n = len(sync(a.repo, dry_run=a.dry_run))
+        console.print(f"{'would sync' if a.dry_run else 'synced'} {n} labels on {a.repo}")
+    return 0
+
+
+def cmd_ai(a: argparse.Namespace) -> int:
+    from .ai.config import load_config
+    from .ai.tasks import TASKS, system_prompt
+
+    cfg = load_config()
+    r = Report("AI settings", ["Setting", "Value"])
+    for key in ("mode", "api", "base_url", "auth", "model", "max_calls_per_run", "max_calls_per_day", "max_prompt_kb",
+                "context_lines", "context_lines_retry", "prompt_cache", "summaries", "triage", "prompt_version"):
+        r.add(key, getattr(cfg, key))
+    r.add("api key", f"{cfg.api_key_env} is {'set' if cfg.api_key else 'not set'}")
+    r.print()
+    t = Report("Static prompt per task (cached by the provider)", ["Task", "Schema", "Chars", "About tokens"], right=("Chars", "About tokens"))
+    for task, (_, schema_name) in TASKS.items():
+        text = system_prompt(task, cfg.prompt_version)
+        t.add(task, schema_name, len(text), len(text) // 4)
+    t.print()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="qlp", description="Keep the Qualcomm patch sets in sync with armbian/build.")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    def add(name: str, help_: str, fn, armbian: bool = True) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, help=help_, description=help_)
+        sp.add_argument("--family", action="append", metavar="NAME", help="limit to one family (repeatable)")
+        if armbian:
+            sp.add_argument("--armbian", required=True, metavar="PATH", help="armbian/build git clone")
+            sp.add_argument("--ref", default="upstream/main", help="armbian/build ref to read (default: %(default)s)")
+        sp.set_defaults(fn=fn)
+        return sp
+
+    add("import", "Copy every family from armbian/build.", cmd_import)
+    add("check", "Fail if the repo differs from armbian/build.", cmd_check)
+    add("export", "Write the files back into an armbian/build checkout.", cmd_export, armbian=False).add_argument(
+        "--dest", required=True, metavar="PATH", help="armbian/build checkout to write into")
+    sp = add("apply-check", "Apply each series on its base like Armbian does.", cmd_apply_check, armbian=False)
+    sp.add_argument("--target", action="append", metavar="BRANCH", help="limit to one Armbian branch (repeatable)")
+    sp.add_argument("-v", "--verbose", action="store_true", help="list every patch with fuzz or errors")
+    add("docs", "Refresh the board table in README.md.", cmd_docs, armbian=False)
+    sp = sub.add_parser("lint-prose", help="Check text for em dashes, semicolons, emoji and chatbot wording.")
+    sp.add_argument("files", nargs="+", metavar="FILE")
+    sp.set_defaults(fn=cmd_lint_prose)
+    sp = sub.add_parser("labels", help="Show the PR labels, or sync them to a repo.")
+    sp.add_argument("--repo", metavar="OWNER/NAME", help="create or update the labels on this repo")
+    sp.add_argument("--dry-run", action="store_true", help="list what would be synced")
+    sp.set_defaults(fn=cmd_labels)
+    sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
+
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
