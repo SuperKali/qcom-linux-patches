@@ -115,23 +115,32 @@ def error(msg: str, title: str = "qlp", file: str | None = None) -> None:
     _annotate("error", title, msg, file)
 
 
+_depth = 0
+
+
 @contextlib.contextmanager
 def group(title: str):
-    """Collapsible group in GitHub Actions, a ruled section elsewhere. Prints the elapsed time."""
+    """Collapsible group in GitHub Actions, a ruled section elsewhere. Prints the elapsed time.
+    GitHub cannot nest groups, so an inner group becomes a plain heading."""
+    global _depth
     start = time.monotonic()
-    if CI:
+    outer = CI and _depth == 0
+    _depth += 1
+    if outer:
         sys.stdout.flush()
         print(f"::group::{title}", flush=True)
         if console.file.file:
             console.file.file.write(f"\n\x1b[1;36m== {title}\x1b[0m\n")
+    elif CI:
+        console.print(f"[bold cyan]-- {title}[/]")
     else:
         console.rule(f"[bold cyan]{title}", align="left")
     try:
         yield
     finally:
-        took = time.monotonic() - start
-        console.print(f"[dim]{_stamp()} {title}: {took:.1f} s[/]")
-        if CI:
+        _depth -= 1
+        console.print(f"[dim]{_stamp()} {title}: {time.monotonic() - start:.1f} s[/]")
+        if outer:
             sys.stdout.flush()
             print("::endgroup::", flush=True)
 

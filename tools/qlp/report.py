@@ -9,7 +9,9 @@ from rich.table import Table
 from .log import console
 
 STATUS_STYLE = {"ok": "green", "identical": "green", "fail": "bold red", "differs": "bold red", "warn": "yellow",
-                "challenge": "bold red", "blocked": "bold red", "error": "red", "skipped": "dim"}
+                "challenge": "bold red", "blocked": "bold red", "error": "red", "skipped": "dim",
+                "take": "bold green", "skip": "dim", "maybe": "yellow", "picked": "bold green", "conflict": "red",
+                "pending": "yellow", "high": "red", "medium": "yellow", "low": "green"}
 
 
 class Report:

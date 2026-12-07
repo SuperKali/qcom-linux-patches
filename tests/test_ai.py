@@ -222,7 +222,8 @@ def test_harness_off_mode(tmp_path):
 def test_harness_rejects_triage_with_wrong_shas(tmp_path):
     task = Task("T6", "tri", fields={"FAMILY": "qcs6490", "BASE": "v7.3.1", "PROFILE": "-", "COMMITS_JSON": "[]"},
                 meta={"shas": ["aaa"]})
-    reply = {"items": [{"sha": "bbb", "decision": "take", "category": "fix", "reason": "x", "confidence": "low"}]}
+    reply = {"items": [{"sha": "bbb", "decision": "take", "hardware": "none", "kind": "fix", "risk": "low", "depends_on": [],
+                        "reason": "x", "confidence": "low"}]}
     out = harness.run(task, AIConfig(model="m"), tmp_path, call=FakeModel(json.dumps(reply)))
     assert out.status == "needs_human"
 

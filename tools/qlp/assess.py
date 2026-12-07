@@ -1,0 +1,125 @@
+"""AI assessment of candidate commits (task T6), batched and cached per commit."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from . import log
+from .ai import harness
+from .ai.config import AIConfig
+from .ai.tasks import Task
+from .gitops import KERNEL_GIT
+
+BATCH = 15
+MAX_DIFF_LINES = 80
+MAX_MESSAGE_LINES = 20
+TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
+
+
+def excerpt(sha: str) -> tuple[str, str]:
+    """Trimmed message (no trailers) and changed lines only, so a batch stays small."""
+    msg = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "-s", "--format=%b", sha], capture_output=True, text=True).stdout
+    body = [l for l in msg.splitlines() if l.strip() and not TRAILER.match(l)][:MAX_MESSAGE_LINES]
+    diff = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", "--unified=0", sha], capture_output=True, text=True).stdout
+    keep = [l for l in diff.splitlines() if l.startswith(("@@", "+", "-")) and not l.startswith(("+++", "---"))]
+    cut = len(keep) > MAX_DIFF_LINES
+    return "\n".join(body), "\n".join(keep[:MAX_DIFF_LINES]) + (f"\n... {len(keep) - MAX_DIFF_LINES} more lines" if cut else "")
+
+
+STYLE = {"take": "bold green", "skip": "dim", "maybe": "yellow"}
+
+
+def show_decision(item: dict, subject: str) -> None:
+    style = STYLE.get(item["decision"], "")
+    log.console.print(
+        f"  [{style}]{item['decision']:<5}[/] {item['sha'][:12]} {subject[:60]}\n"
+        f"        [cyan]{item['hardware']}[/] | {item['kind']} | risk {item['risk']} | confidence {item['confidence']}"
+        + (f" | needs {', '.join(d[:12] for d in item['depends_on'])}" if item.get("depends_on") else "")
+        + f"\n        {item['reason']}", highlight=False)
+
+
+def report(cands: list, answers: dict[str, dict]) -> None:
+    from .report import Report
+
+    r = Report("AI assessment", ["Commit", "Subject", "Decision", "Hardware", "Kind", "Risk", "Confidence", "Reason"])
+    for c in cands:
+        a = answers.get(c.sha)
+        if a:
+            r.add(c.sha[:12], c.subject[:50], a["decision"], a["hardware"][:40], a["kind"], a["risk"], a["confidence"], a["reason"][:90])
+    if r.rows:
+        r.print()
+
+
+def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
+    return state / "assess" / f"{cfg.model}-{cfg.prompt_version}" / f"{sha}.json"
+
+
+def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path) -> dict[str, dict]:
+    """Return sha -> assessment. Commits without an answer (AI off, quota, errors) are simply missing."""
+    out: dict[str, dict] = {}
+    todo = []
+    for c in cands:
+        p = _cache_path(state, cfg, c.sha)
+        if p.exists():
+            out[c.sha] = json.loads(p.read_text())
+        else:
+            todo.append(c)
+    log.info(f"{len(out)} assessments from cache, {len(todo)} to ask")
+    if cfg.mode != "ci" or not cfg.api_key:
+        if todo:
+            log.warn(f"AI assessment unavailable (mode {cfg.mode}, key {'set' if cfg.api_key else 'missing'}), "
+                     f"{len(todo)} commits wait", title="assessment")
+        return out
+    # Batches are filled up to 70% of the prompt limit or BATCH commits, whichever comes first.
+    budget = int(cfg.max_prompt_kb * 1024 * 0.7)
+    batches: list[tuple[list, list]] = []
+    cur, cur_json, size = [], [], 0
+    for c in todo:
+        message, diff = excerpt(c.sha)
+        item = {"sha": c.sha, "subject": c.subject, "author": c.author, "message": message,
+                "files": c.paths[:30], "evidence": c.reason, "diff": diff}
+        n = len(json.dumps(item))
+        if cur and (len(cur) >= BATCH or size + n > budget):
+            batches.append((cur, cur_json))
+            cur, cur_json, size = [], [], 0
+        cur.append(c)
+        cur_json.append(item)
+        size += n
+    if cur:
+        batches.append((cur, cur_json))
+    log.info(f"{len(batches)} batches")
+    for i, (batch, commits) in enumerate(batches):
+        task = Task("T6", f"assess-{family}-{batch[0].sha[:12]}", meta={"shas": [c.sha for c in batch]}, fields={
+            "FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
+        n = i + 1
+        res = harness.run(task, cfg, state)
+        used = res.usage
+        log.info(f"batch {n}: {len(batch)} commits, {res.status}, {res.calls} call(s) to {cfg.provider_label} in {res.seconds:.0f} s, "
+                 f"tokens {used.get('input', 0)} in ({used.get('cached', 0)} cached) / {used.get('output', 0)} out"
+                 + (" (from cache)" if res.cached else ""))
+        for e in res.errors:
+            log.warn(f"batch {n}: {e}", title="assessment")
+        if res.prompt or res.raw:
+            with log.group(f"AI batch {n}: prompt and raw reply"):
+                log.console.print(f"[dim]system prompt: {res.system_chars} chars (static, cacheable)[/]")
+                log.console.print("[bold]user message[/]", highlight=False)
+                log.console.print(res.prompt, markup=False, highlight=False)
+                log.console.print("[bold]reply[/]", highlight=False)
+                log.console.print(res.raw, markup=False, highlight=False)
+        if res.status == "deferred":
+            log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the rest waits for the next run", title="assessment")
+            break
+        if res.status != "ok" or not res.data:
+            log.warn(f"batch {n} rejected: {'; '.join(res.errors) or res.status}", title="assessment")
+            continue
+        subjects = {c.sha: c.subject for c in batch}
+        for item in res.data["items"]:
+            show_decision(item, subjects.get(item["sha"], ""))
+            out[item["sha"]] = item
+            p = _cache_path(state, cfg, item["sha"])
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(item))
+    return out

@@ -23,6 +23,10 @@ class Outcome:
     usage: dict = field(default_factory=dict)
     calls: int = 0
     cached: bool = False
+    seconds: float = 0.0
+    prompt: str = ""        # last user message sent, for the log
+    system_chars: int = 0
+    raw: str = ""           # last raw reply, for the log
 
 
 class Budget:
@@ -68,7 +72,7 @@ def _post_check(task: Task, data: dict, out: Outcome) -> None:
             if issues:
                 out.errors.append(f"summary for {line['sha'][:12]} dropped: {issues[0]}")
                 line["text"] = ""
-    if task.type in ("T4", "T6"):
+    if task.type in ("T4", "T6", "T7"):
         expected = task.meta.get("shas")
         key = "lines" if task.type == "T4" else "items"
         got = [i["sha"] for i in data[key]]
@@ -111,6 +115,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
             break
         budget.record(task, reply)
         out.calls += 1
+        out.seconds += reply.duration_s
+        out.prompt, out.system_chars, out.raw = prompt.user, len(prompt.system), reply.text
         for k, v in reply.usage.items():
             out.usage[k] = out.usage.get(k, 0) + v
         data, errors = parse_reply(task, reply.text)

@@ -7,14 +7,17 @@
   "properties": {
     "items": {
       "type": "array",
-      "maxItems": 80,
+      "maxItems": 30,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "sha",
           "decision",
-          "category",
+          "hardware",
+          "kind",
+          "risk",
+          "depends_on",
           "reason",
           "confidence"
         ],
@@ -31,20 +34,40 @@
               "maybe"
             ]
           },
-          "category": {
+          "hardware": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "kind": {
             "type": "string",
             "enum": [
               "fix",
               "feature",
+              "prep",
               "dt",
-              "config",
               "cleanup",
               "other"
             ]
           },
+          "risk": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "depends_on": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
           "reason": {
             "type": "string",
-            "maxLength": 200
+            "maxLength": 220
           },
           "confidence": {
             "type": "string",

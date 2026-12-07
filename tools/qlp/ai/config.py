@@ -27,7 +27,7 @@ class AIConfig:
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
     context_lines: int = 20             # lines around each conflict on the first try
     context_lines_retry: int = 80       # one retry when the model answers needs_context
-    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 1500, "diagnose": 1000, "triage": 3000})
+    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 1500, "diagnose": 1000, "triage": 4000, "review": 4000})
     max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)

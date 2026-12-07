@@ -27,7 +27,8 @@ TASKS = {
     "T3": ("t3", "resolve"),   # base bump conflict
     "T4": ("t4", "summary"),   # PR summary lines
     "T5": ("t5", "diagnose"),  # compile failure explanation
-    "T6": ("t6", "triage"),    # relevance triage of commits the filters could not decide
+    "T6": ("t6", "triage"),    # relevance assessment of candidate commits
+    "T7": ("t7", "review"),    # review of the backports in a pull request
 }
 RESOLVE = {"T1", "T2", "T3"}
 
