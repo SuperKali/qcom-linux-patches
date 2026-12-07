@@ -63,8 +63,10 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
     todo = []
     for c in cands:
         p = _cache_path(state, cfg, c.sha)
-        if p.exists():
-            out[c.sha] = json.loads(p.read_text())
+        # An answer from any model with the same prompt version is reused, so switching models costs nothing.
+        hits = [p] if p.exists() else sorted((state / "assess").glob(f"*-{cfg.prompt_version}/{c.sha}.json"))
+        if hits:
+            out[c.sha] = json.loads(hits[0].read_text())
         else:
             todo.append(c)
     log.info(f"{len(out)} assessments from cache, {len(todo)} to ask")
