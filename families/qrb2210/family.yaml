@@ -1,0 +1,56 @@
+# Qualcomm QRB2210
+family: qrb2210
+
+armbian:
+  family_conf: config/sources/families/qrb2210.conf
+
+boards:
+  - name: arduino-uno-q
+    title: Arduino UNO Q
+    dtb: qcom/qrb2210-arduino-imola.dtb
+    maintainers: [SuperKali, sdeleeuw]
+
+targets:
+  edge:
+    numbering:
+      arduino: [300, 499]
+      mine: [700, 799]
+    sources:
+      - id: arduino
+        kind: vendor-branch
+        repo: https://github.com/arduino/linux-qcom.git
+        branch_pattern: '^qcom-v7\.3\.\d+-arduino$'
+        paths:
+          - arch/arm64/boot/dts/qcom/agatti*
+          - arch/arm64/boot/dts/qcom/qcm2290*
+          - arch/arm64/boot/dts/qcom/qrb2210*
+          - drivers/gpu/drm/msm/
+          - drivers/media/platform/qcom/
+          - drivers/misc/fastrpc.c
+          - drivers/soc/qcom/
+          - sound/soc/qcom/
+
+      - id: arduino-overlays
+        kind: file-tree
+        repo: https://github.com/arduino/linux-qcom.git
+        ref_pattern: '^qcom-v7\.3\.\d+-arduino$'
+        path: arch/arm64/boot/dts/qcom
+        include: ['qrb2210-arduino-imola-*.dtso']
+        requires:
+          - overlay-directories
+          - general-dtc-enable-symbols-node.patch
+          - CONFIG_OF_OVERLAY
+
+      - id: stable
+        kind: base-bump
+        tag_pattern: '^v7\.3\.\d+$'
+
+      - id: lore
+        kind: lore
+
+uboot:
+  sources:
+    - id: arduino-uboot
+      kind: uboot-branch
+      repo: https://github.com/arduino/u-boot.git
+      branch: qcom-mainline

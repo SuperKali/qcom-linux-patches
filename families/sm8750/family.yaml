@@ -1,0 +1,36 @@
+# Qualcomm SM8750 (Snapdragon 8 Elite)
+family: sm8750
+
+armbian:
+  family_conf: config/sources/families/sm8750.conf
+  patchdir_maintainers: [rpardini]
+
+boards:
+  - name: ayn-odin3
+    title: AYN Odin 3
+    dtb: qcom/cq8725s-ayn-odin3.dtb
+    maintainers: [SuperKali, kasimling]
+
+  - name: lenovo-y700-gen4
+    title: Lenovo Y700 Gen4
+    dtb: qcom/sm8750-lenovo-elden.dtb
+    maintainers: [retro98boy]
+
+targets:
+  edge:
+    numbering:
+      rocknix: keep-upstream-name
+      mine: [700, 799]
+    sources:
+      - id: rocknix
+        kind: patch-dir
+        repo: https://github.com/ROCKNIX/distribution.git
+        ref: next
+        path: projects/ROCKNIX/devices/SM8750/patches/linux
+
+      - id: stable
+        kind: base-bump
+        tag_pattern: '^v7\.3\.\d+$'
+
+      - id: lore
+        kind: lore

@@ -1,0 +1,60 @@
+# Qualcomm QCS6490
+family: qcs6490
+
+armbian:
+  family_conf: config/sources/families/qcs6490.conf
+
+boards:
+  - name: radxa-dragon-q6a
+    title: Radxa Dragon Q6A
+    dtb: qcom/qcs6490-radxa-dragon-q6a.dtb
+    maintainers: [HeyMeco, SuperKali]
+
+targets:
+  edge:
+    numbering:
+      radxa: [100, 299]
+      mine: [700, 799]
+    sources:
+      - id: radxa
+        kind: vendor-branch
+        repo: https://github.com/radxa/kernel.git
+        branch_pattern: '^linux-7\.3\.\d+$'
+        paths:
+          - arch/arm64/boot/dts/qcom/qcs6490*
+          - arch/arm64/boot/dts/qcom/kodiak*
+          - drivers/gpu/drm/msm/
+          - drivers/media/platform/qcom/
+          - drivers/net/wireless/ath/ath11k/
+          - drivers/soc/qcom/
+          - sound/soc/qcom/
+
+      - id: radxa-overlays
+        kind: file-tree
+        repo: https://github.com/radxa-pkg/radxa-overlays.git
+        ref: main
+        path: arch/arm64/boot/dts/qcom/overlays
+        include: ['qcs6490-radxa-dragon-q6a-*.dtso']
+        exclude: ['*camx*']
+
+      - id: stable
+        kind: base-bump
+        tag_pattern: '^v7\.3\.\d+$'
+
+      - id: lore
+        kind: lore
+
+  vendor:
+    sources:
+      - id: radxa
+        kind: base-bump
+        repo: https://github.com/radxa/kernel.git
+        branch_pattern: '^linux-7\.0\.\d+$'
+
+      - id: radxa-overlays
+        kind: file-tree
+        repo: https://github.com/radxa-pkg/radxa-overlays.git
+        ref: main
+        path: arch/arm64/boot/dts/qcom/overlays
+        include: ['qcs6490-radxa-dragon-q6a-*.dtso']
+        exclude: ['*camx*']

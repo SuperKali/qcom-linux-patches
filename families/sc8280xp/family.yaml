@@ -1,0 +1,67 @@
+# Qualcomm SC8280XP
+family: sc8280xp
+
+armbian:
+  family_conf: config/sources/families/sc8280xp.conf
+
+boards:
+  - name: radxa-dragon-q8b
+    title: Radxa Dragon Q8B
+    dtb: qcom/sc8280xp-radxa-dragon-q8b.dtb
+    maintainers: [HeyMeco, SuperKali]
+
+  - name: thinkpad-x13s
+    title: Lenovo ThinkPad X13s
+    dtb: qcom/sc8280xp-lenovo-thinkpad-x13s.dtb
+    maintainers: [PeterChrz, rpardini]
+    targets: [edge]
+
+targets:
+  edge:
+    numbering:
+      radxa: [100, 299]
+      x13s: [300, 399]
+      mine: [700, 799]
+    sources:
+      - id: radxa
+        kind: vendor-branch
+        repo: https://github.com/radxa/kernel.git
+        branch_pattern: '^linux-7\.3\.\d+$'
+        paths:
+          - arch/arm64/boot/dts/qcom/sc8280xp*
+          - drivers/gpu/drm/msm/
+          - drivers/media/platform/qcom/
+          - drivers/net/wireless/ath/ath11k/
+          - drivers/phy/qualcomm/
+          - drivers/soc/qcom/
+          - sound/soc/qcom/
+
+      - id: radxa-overlays
+        kind: file-tree
+        repo: https://github.com/radxa-pkg/radxa-overlays.git
+        ref: main
+        path: arch/arm64/boot/dts/qcom/overlays
+        include: ['sc8280xp-*.dtso']
+        exclude: ['*camx*']
+
+      - id: stable
+        kind: base-bump
+        branch: linux-7.3.y
+
+      - id: lore
+        kind: lore
+
+  vendor:
+    sources:
+      - id: radxa
+        kind: base-bump
+        repo: https://github.com/radxa/kernel.git
+        branch_pattern: '^linux-7\.0\.\d+$'
+
+      - id: radxa-overlays
+        kind: file-tree
+        repo: https://github.com/radxa-pkg/radxa-overlays.git
+        ref: main
+        path: arch/arm64/boot/dts/qcom/overlays
+        include: ['sc8280xp-*.dtso']
+        exclude: ['*camx*']
