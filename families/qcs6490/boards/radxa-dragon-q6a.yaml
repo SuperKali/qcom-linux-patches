@@ -1,0 +1,103 @@
+# Radxa Dragon Q6A: components that matter for Linux. Every entry cites its source.
+board: radxa-dragon-q6a
+title: Radxa Dragon Q6A
+sources:
+  - https://docs.radxa.com/en/dragon/q6a
+  - https://docs.radxa.com/en/dragon/q6a/hardware-use/hardware-info
+  - https://docs.radxa.com/en/dragon/q6a/faq
+  - https://dl.radxa.com/dragon/q6a/hw/radxa_dragon_q6a_schematic_v1.21.pdf
+  - https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+components:
+  - role: SoC
+    part: Qualcomm QCS6490 (kodiak / sc7280 family), Adreno 643
+    linux: radxa,dragon-q6a / qcom,qcm6490; kodiak.dtsi; qcs6490-audioreach.dtsi; zap qcom/qcs6490/a660_zap.mbn
+    notes: modem, WPSS and on-SoC Wi-Fi deleted; ADSP and CDSP enabled with board firmware
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: Video codec
+    part: Venus / Iris VPU
+    linux: venus (vendor firmware qcom/vpu/vpu20_p1_gen2_s6.mbn)
+    notes: hardware encoder can reboot the board unless UEFI Hypervisor Override (EL2) is on
+    source: https://docs.radxa.com/en/dragon/q6a/faq
+  - role: PMIC
+    part: PMK7325, PM7325, PM7350C; PM7250B footprint marked reserved
+    bus: SPMI
+    linux: qcom,pm7325-rpmh-regulators, qcom,pm8350c-rpmh-regulators, pmk8350 vadc/adc_tm, pon pwrkey, pm8350c PWM ch3 for DSI backlight
+    source: https://dl.radxa.com/dragon/q6a/hw/radxa_dragon_q6a_schematic_v1.21.pdf
+  - role: RAM
+    part: LPDDR5 4 to 16 GB
+    source: https://docs.radxa.com/en/dragon/q6a
+  - role: Ethernet
+    part: Realtek RTL8111K 1 GbE (shared RTL8125 footprint)
+    bus: PCIe0 x1
+    linux: r8169
+    notes: PoE needs an external HAT
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: M.2 M-key 2230
+    part: NVMe slot, PCIe Gen3 x2
+    bus: PCIe1
+    linux: qcom pcie, wake-gpios active-high in vendor DT
+    notes: vendor lists ASM1182e, ASM2824, NVIDIA dGPU and Chelsio T520 as tested
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: Wi-Fi 6 and BT 5.4
+    part: FCU760K module (AIC8800)
+    bus: USB, hub port 4
+    linux: usba69c,8d80; out-of-tree aic8800 USB driver
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: USB 2.0 hub
+    part: Terminus FE1.1s (1a40:0101)
+    bus: usb_2 (HS only), 3 Type-A ports plus Wi-Fi
+    linux: usb1a40,0101 (onboard_usb_dev)
+    source: https://dl.radxa.com/dragon/q6a/hw/radxa_dragon_q6a_schematic_v1.21.pdf
+  - role: USB 3 Type-A
+    part: usb_1 DWC3 with QMP combo PHY lanes 2/3
+    linux: usb_1 dr_mode host, orientation switch removed (vendor DT only)
+    notes: no Type-C data port; PHY lanes split statically between USB-A and the HDMI bridge
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: HDMI
+    part: Radxa RA620 DP-to-HDMI bridge
+    bus: MDSS DP through usb_1_qmpphy lanes 0/1
+    linux: radxa,ra620 (drm simple-bridge), hdmi-connector, DP0 audio (vendor DT only)
+    notes: up to 4K30; DP hotplug and link training rely on a drm/msm/dp fix stack
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: MIPI DSI connector
+    part: 39-pin FPC, DSI0 4-lane, touch on i2c13
+    linux: overlays for Radxa Display 10 FHD (goodix,gt9271) and 8 HD (goodix,gt911), pwm-backlight
+    source: https://docs.radxa.com/en/dragon/q6a/hardware-use/mipi-dsi
+  - role: Camera connectors
+    part: CSI0 4-lane (31-pin), CSI2 and CSI3 2-lane (RPi 15-pin)
+    linux: camss overlays with sony,imx577 / imx214 / imx415 / imx219 / imx708, rk628 HDMI-in
+    source: https://dl.radxa.com/dragon/q6a/hw/radxa_dragon_q6a_schematic_v1.21.pdf
+  - role: Audio codec
+    part: Qualcomm WCD9380, 3.5 mm jack
+    bus: SoundWire via LPASS rx/tx/va macros
+    linux: qcom,wcd9380-codec, qcom,qcs6490-rb3gen2-sndcard (AudioReach q6apm)
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: UFS and eMMC module
+    part: combo module connector (UFS 3.1 or eMMC)
+    bus: UFS 2-lane, sdhc_1
+    linux: ufs-qcom with limit-gear-rate rate-a (vendor DT); sdhci-msm
+    notes: Gear-4 Rate-B unstable; Kioxia PA_TACTIVATE quirk, UFS RPMB and ICE patches carried
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: microSD
+    part: microSD slot
+    bus: sdhc_2
+    linux: sdhci-msm
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: SPI NOR boot flash
+    part: 32 MB QSPI NOR (UEFI)
+    linux: winbond,w25q256 on qspi in mainline; vendor drops the node and reaches it through a qcom SCM storage MTD driver
+    notes: /dev/mtd0 disappears with Hypervisor Override on
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+  - role: RTC
+    part: RS4C411ZAE
+    bus: I2C10 @0x68
+    linux: st,m41t11 (rtc-ds1307)
+    source: https://docs.radxa.com/en/dragon/q6a/hardware-use/rtc
+  - role: Power
+    part: USB-C 12 V PD sink (WCH CH224D), power only
+    source: https://dl.radxa.com/dragon/q6a/hw/radxa_dragon_q6a_schematic_v1.21.pdf
+  - role: 40-pin header
+    part: level-shifted QUP I2C/SPI/UART, MI2S0, debug UART5
+    linux: geni QUP with GSI DMA, overlays for i2c, spi, uart, mcp2515, ws2812b; PoE HAT fan overlay (pwm-fan, w1-gpio)
+    source: https://docs.radxa.com/en/dragon/q6a/hardware-use/pin-gpio

@@ -1,0 +1,81 @@
+# Arduino UNO Q: components that matter for Linux. Every entry cites its source.
+board: arduino-uno-q
+title: Arduino UNO Q
+sources:
+  - https://docs.arduino.cc/hardware/uno-q/
+  - https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf
+  - https://docs.arduino.cc/resources/schematics/ABX00162-schematics.pdf
+  - https://docs.arduino.cc/tutorials/uno-q/user-manual/
+  - https://github.com/arduino/linux-qcom/blob/qcom-v7.3.1-arduino/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola-base.dts
+  - https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola.dts
+components:
+  - role: SoC
+    part: Qualcomm QRB2210 (agatti/qcm2290), 4x Cortex-A53, Adreno 702
+    linux: arduino,imola / qcom,qrb2210; qcom,adreno-07000200; qcom,qcm2290-venus; ADSP and MPSS remoteprocs
+    notes: 1.8 V I/O; V4L2 H.264/H.265 encode and decode, VP9 decode, up to 1080p
+    source: https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf
+  - role: RAM
+    part: LPDDR4X 2 GB or 4 GB, 32-bit
+    source: https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf
+  - role: Storage
+    part: eMMC 16 or 32 GB
+    bus: SDHC1, HS400
+    linux: qcom,qcm2290-sdhci
+    notes: L14 VCCQ always on (broken hardware); vendor DT reads Wi-Fi MAC and BT address from eMMC boot1 via block NVMEM patches
+    source: https://github.com/arduino/linux-qcom/blob/qcom-v7.3.1-arduino/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola-base.dts
+  - role: PMIC, audio codec, RTC, VBUS
+    part: Qualcomm PM4125
+    bus: SPMI, regulators via RPM
+    linux: qcom,rpm-pm2250-regulators, qcom,pm4125-vbus-reg, qcom,pm4125-typec, qcom,pm8941-rtc, qcom,pm4125-codec (vendor DT)
+    source: https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf
+  - role: Real-time MCU
+    part: ST STM32U585 (Cortex-M33, Zephyr)
+    bus: UART on QUP SE2 (ttyHS1), SPI on QUP SE5, BOOT0/NRST/SWD on SoC GPIO 37/38/25/26
+    linux: arduino,unoq-mcu on spi5 (spidev), arduino-router service on ttyHS1
+    notes: owns the LED matrix, Qwiic, ADC/DAC/PWM/FDCAN and the 3.3 V headers
+    source: https://docs.arduino.cc/resources/schematics/ABX00162-schematics.pdf
+  - role: Wi-Fi 5 and Bluetooth 5.1
+    part: WCBN3536A module (Qualcomm WCN3980)
+    bus: SoC WLAN (SNOC), BT on QUP SE3 UART
+    linux: qcom,wcn3990-wifi (ath10k snoc, firmware qcm2290, variant ArduinoImola); qcom,wcn3988-bt (hci_qca)
+    notes: datasheet says SDIO but the DT uses ath10k SNOC
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola.dts
+  - role: USB-C, PD and DSI-to-DP bridge
+    part: Analogix ANX7625
+    bus: I2C on QUP SE1 @0x58, DSI0 4-lane input
+    linux: analogix,anx7625 with usb-c-connector (sink, dual data role), DP audio over I2S
+    notes: DP Alt Mode shares the SuperSpeed lanes; DP and the JMEDIA DSI are muxed; vendor carries DONOTUPSTREAM anx7625 USB-without-display fixes
+    source: https://github.com/arduino/linux-qcom/blob/qcom-v7.3.1-arduino/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola-base.dts
+  - role: USB controller
+    part: DWC3, QUSB2 HS PHY, QMP USB3/DP PHY
+    linux: qcom,qcm2290-dwc3
+    notes: no on-board hub; peripherals go through an external USB-C dock
+    source: https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf
+  - role: Display
+    part: MIPI DSI0 4-lane (MDSS, 14 nm PHY)
+    linux: qcom,qcm2290-mdss, qcom,qcm2290-dsi-ctrl, qcom,dsi-phy-14nm-2290
+    notes: vendor overlays add Waveshare DSI panels (himax,hx8399c) with Goodix touch
+    source: https://github.com/arduino/linux-qcom/tree/qcom-v7.3.1-arduino/arch/arm64/boot/dts/qcom
+  - role: Camera
+    part: 2x MIPI CSI-2 4-lane and CCI on JMEDIA, no sensor on board
+    linux: qcom,qcm2290-camss
+    notes: vendor overlays add Sony IMX219, PCA9555 and LSM6DSOX; vendor tree adds the CAMSS OPE driver
+    source: https://github.com/arduino/linux-qcom/tree/qcom-v7.3.1-arduino/arch/arm64/boot/dts/qcom
+  - role: Audio
+    part: PM4125 codec to the JMISC header, DP audio through ANX7625
+    bus: SoundWire from LPASS rx/tx macros, MI2S0 to ANX7625
+    linux: qcom,qrb2210-sndcard (sound/soc/qcom/sm8250.c), pm4125 codec, q6asm/q6afe (vendor DT only)
+    notes: mainline DT has no sound node; vendor carries pm4125 SoundWire discovery and qdsp6 mic fixes
+    source: https://github.com/arduino/linux-qcom/blob/qcom-v7.3.1-arduino/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola-base.dts
+  - role: LEDs and buttons
+    part: 2 RGB LEDs on SoC GPIO, power button, volume keys on GPIO 96/36
+    linux: gpio-leds, leds-group-multicolor, gpio-keys, qcom,pm8941-pwrkey
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola.dts
+  - role: Debug console
+    part: QUP SE4 UART on JCTL, 115200
+    linux: qcom,geni-debug-uart
+    source: https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf
+  - role: Power
+    part: USB-C 5 V/3 A or VIN 7-24 V, TI TPS62A02 bucks
+    notes: no battery charging; 15 W max over USB-C
+    source: https://docs.arduino.cc/resources/datasheets/ABX00162-datasheet.pdf

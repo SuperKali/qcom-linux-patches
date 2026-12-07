@@ -1,0 +1,101 @@
+# Radxa Dragon Q8B: components that matter for Linux. Every entry cites its source.
+board: radxa-dragon-q8b
+title: Radxa Dragon Q8B
+sources:
+  - https://docs.radxa.com/en/dragon/q8b
+  - https://docs.radxa.com/en/dragon/q8b/hardware-use/hardware-info
+  - https://docs.radxa.com/en/dragon/q8b/hardware-use/m2-e-key
+  - https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+components:
+  - role: SoC
+    part: Qualcomm SC8280XP, Adreno 690, Iris VPU
+    linux: radxa,dragon-q8b / qcom,sc8280xp; zap shader reused from the X13s; iris vpu20_p4_gen2_s6.mbn
+    notes: board DT exists only in radxa/kernel, not in mainline or linux-next
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: RAM
+    part: LPDDR4X up to 32 GB, 128-bit
+    source: https://docs.radxa.com/en/dragon/q8b
+  - role: PMIC
+    part: PMK8280, 2x PMC8280, PMC8280C, PMR735A
+    bus: SPMI
+    linux: pm8350/pm8350c rpmh regulators, pmk8280 vadc and adc_tm thermals, pon pwrkey
+    notes: PMC8280C GPIOs drive Ethernet PHY power and USB VBUS
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: Type-C power management
+    part: 2x Qualcomm SMB2351, batteryless
+    linux: radxa,batteryless-pmic-glink / qcom,sc8280xp-pmic-glink (batteryless match only in the radxa tree)
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: Power input
+    part: WCH CH224D 20 V PD sink, EXT12V header
+    linux: adapter voltage on pmk8280 vadc via iio-hwmon
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: USB-C ports (2x, USB 3.2 Gen 2, DP Alt Mode)
+    part: usb_0 and usb_1 DWC3 with QMP combo PHYs, PI3USB102 SBU muxes
+    linux: qcom dwc3 dr_mode host, pmic_glink altmode, pericom,pi3usb102 (gpio-sbu-mux)
+    notes: EDL and ADB flashing through these ports
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: USB 3.2 Type-A (2x)
+    part: usb_2 multiport controller
+    linux: qcom,sc8280xp-dwc3-mp with qmpphy0/1 and hsphy
+    source: https://docs.radxa.com/en/dragon/q8b/hardware-use/usb
+  - role: USB 2.0 hub
+    part: WCH CH334F (1a86:8091) on usb_2 port 3, feeds USB 2.0 Type-A and the M.2 E-key
+    linux: usb1a86,8091 (onboard_usb_dev)
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: HDMI 2.1
+    part: Chrontel CH7218A DP-to-HDMI bridge
+    bus: mdss0_dp2, 4 lanes
+    linux: chrontel,ch7218a (drm simple-bridge, radxa tree), hdmi-connector, DP2 audio
+    notes: up to 4K120; some monitors have compatibility issues
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: Ethernet bridge and PCIe switch
+    part: Qualcomm QPS615 (Toshiba TC9563)
+    bus: pcie3a Gen3 x2, sideband I2C21 @0x77
+    linux: pci1179,0623 (pci-pwrctrl-tc9563); eMACs pci1179,0220 via dwmac-tc956x and tc956x_pci (radxa tree only)
+    notes: aspm-no-l1ss because RX FIFOs overflow on L1.1/L1.2 exit; downstream ports to B2B and FPC disabled by default
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: 2.5 GbE PHYs (2x)
+    part: Qualcomm QEP8121 (PHY ID 004d.d101)
+    bus: SGMII to the QPS615 eMACs
+    linux: qca808x (QCA8081_PHY_ID), MACs from EEPROM nvmem
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: M.2 M-key slots (2x NVMe)
+    part: slot 1 PCIe Gen3 x4 on pcie2a, slot 2 Gen3 x2 on pcie3b
+    linux: qcom pcie, pcie-m2-m-connector
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: M.2 E-key 2230 (no module fitted)
+    part: Wi-Fi on pcie4 Gen2 x1, BT on USB hub or uart2
+    linux: pcie-m2-e-connector
+    notes: tested WCN7851 and QCA2066 modules (ath12k, ath11k), WCN6856, MT7921/MT7922, RTL8852CE, Intel AX210/BE200
+    source: https://docs.radxa.com/en/dragon/q8b/hardware-use/m2-e-key
+  - role: Expansion connectors
+    part: 50-pin B2B (CSI3 4-lane plus PCIe from QPS615), PCIe FPC x1
+    notes: no camss node enabled
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: Storage
+    part: UFS 3.1 module socket (UFS0 2-lane), microSD (sdc2), SPI NOR Macronix MX25U51245G for UEFI
+    linux: ufs-qcom, sdhci-msm with full-pwr-cycle; QSPI pins reserved, no node
+    notes: full-pwr-cycle fixes UHS-I voltage switch after boot firmware
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: Audio codec
+    part: Qualcomm WCD9385, 3.5 mm jack and mic connector
+    bus: SoundWire via LPASS macros
+    linux: qcom,wcd9385-codec, qcom,sc8280xp-sndcard model SC8280XP-Radxa-Dragon-Q8B, 3 DP playback links
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: RTC and EEPROM
+    part: RS4C411ZAE RTC and Belling BL24C16F EEPROM on i2c12
+    linux: st,m41t11 (rtc-ds1307), belling,bl24c16f (at24) holding the Ethernet MACs
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+  - role: Fan, LED, TPM
+    part: 3-pin fan connector (no DT node), blue user LED on GPIO4, SPI TPM footprint (no node)
+    linux: gpio-leds heartbeat
+    source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
+  - role: 40-pin header
+    part: level-shifted QUP I2C/UART/SPI, debug UART17
+    linux: qcom,geni-debug-uart
+    source: https://docs.radxa.com/en/dragon/q8b/hardware-use/pin-gpio
+  - role: Remote processors
+    part: ADSP and NSP0; NSP1 deleted
+    linux: qcom_q6v5_pas, board ADSP firmware path
+    source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts

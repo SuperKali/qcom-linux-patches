@@ -63,6 +63,10 @@ After that, the series must still apply with GNU `patch` and the touched code mu
 
 A resolved conflict keeps the original author and gets a `[SuperKali: resolved context conflict in <file>]` note, the way stable backports do.
 
+### Board profiles
+
+The AI also gets a short hardware profile of every board in the family. One part is curated by hand in `families/<soc>/boards/<board>.yaml` from schematics, vendor docs and wikis, with a source link on every component. The schematics themselves stay out of the repo. The other part is read from the compiled board device tree: the external chips and SoC blocks that are enabled. With both, the AI can tell whether a bridge, PHY, codec or sensor touched by a commit is really on the board.
+
 ### Providers
 
 Any endpoint that speaks the Anthropic Messages API or the OpenAI Chat Completions API works. Switching is a change in `ai.yaml`, or in the `QLP_AI_*` variables in CI.
@@ -82,6 +86,7 @@ The key is read from the variable named in `api_key_env` and is never written to
 - The rules, the conflict format and the schema form a fixed prefix of about 1,500 tokens that providers can cache. The data comes after it.
 - The upstream patch is trimmed to the conflicted files, without diffstat or index lines.
 - Answers are cached by input, so a rolling PR does not ask the same question twice.
+- Each task picks its own model and reasoning effort in `ai.yaml`. Assessment runs at `high`, review and conflict resolution at `max`. The output limit counts the reasoning too.
 - Each task type has its own output limit, and runs stop at `max_calls_per_run` and `max_calls_per_day`. When a provider rate-limits, the task waits for the next run.
 
 `./qlp ai` prints the current settings and the size of each prompt.
@@ -104,6 +109,7 @@ Every bot PR also gets `bot`. `./qlp labels --repo SuperKali/qcom-linux-patches`
 families/
 └── <family>/
     ├── family.yaml           boards, Armbian branches and upstream sources
+    ├── boards/<board>.yaml   hardware profile with sources, for the AI
     ├── armbian.lock.yaml     generated: armbian/build commit, KERNELBRANCH, patch dir, config
     ├── targets/
     │   └── <branch>/
