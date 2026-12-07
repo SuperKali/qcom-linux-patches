@@ -66,9 +66,12 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
         sys_block = {"type": "text", "text": system}
         if cfg.prompt_cache:
             sys_block["cache_control"] = {"type": "ephemeral"}
-        data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers},
-                     {"model": model, "max_tokens": max_tokens, "system": [sys_block],
-                      "messages": [{"role": "user", "content": prompt}]}, cfg.timeout_s)
+        body = {"model": model, "max_tokens": max_tokens, "system": [sys_block], "messages": [{"role": "user", "content": prompt}]}
+        if cfg.thinking == "disabled":
+            body["thinking"] = {"type": "disabled"}
+        elif cfg.thinking == "enabled":
+            body["thinking"] = {"type": "enabled", "budget_tokens": max(1024, max_tokens // 2)}
+        data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         truncated = data.get("stop_reason") == "max_tokens"
     else:
@@ -76,6 +79,8 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         if cfg.json_mode:
             body["response_format"] = {"type": "json_object"}
+        if cfg.thinking in ("disabled", "enabled"):
+            body["thinking"] = {"type": cfg.thinking}
         data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s)
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""

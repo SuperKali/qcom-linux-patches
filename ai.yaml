@@ -31,9 +31,10 @@ max_output_tokens:
   resolve: 8000
   summary: 1500
   diagnose: 1000
-  triage: 4000
+  triage: 8000
   review: 4000
 
 prompt_cache: true
+thinking: disabled   # reasoning tokens would eat the output budget of these short JSON answers
 summaries: false     # the deterministic PR table is usually enough
 triage: true

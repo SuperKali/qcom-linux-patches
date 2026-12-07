@@ -161,6 +161,16 @@ def test_anthropic_call_caches_system_and_normalizes_usage(monkeypatch):
     assert r.usage == {"input": 100, "output": 5, "cached": 90}
 
 
+def test_thinking_disabled_is_sent(monkeypatch):
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
+    providers.complete(AIConfig(model="m", thinking="disabled"), "s", "u")
+    assert seen["body"]["thinking"] == {"type": "disabled"}
+    seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
+    providers.complete(AIConfig(model="m"), "s", "u")
+    assert "thinking" not in seen["body"]
+
+
 def test_openai_call(monkeypatch):
     monkeypatch.setenv("QLP_AI_API_KEY", "k")
     seen = capture(monkeypatch, {"choices": [{"message": {"content": "{}"}, "finish_reason": "length"}],

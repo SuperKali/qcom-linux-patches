@@ -31,6 +31,7 @@ class AIConfig:
     max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 1500, "diagnose": 1000, "triage": 4000, "review": 4000})
     max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
+    thinking: str = "default"           # default: send nothing | disabled | enabled (Anthropic API and Z.ai accept it)
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide
@@ -60,7 +61,8 @@ def load_config() -> AIConfig:
     for var, attr in ENV.items():
         if os.environ.get(var):
             setattr(cfg, attr, os.environ[var])
-    for attr, allowed in (("mode", ("ci", "local", "off")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
+    for attr, allowed in (("mode", ("ci", "local", "off")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer")),
+                          ("thinking", ("default", "disabled", "enabled"))):
         if getattr(cfg, attr) not in allowed:
             raise SystemExit(f"ai.yaml: {attr} must be one of {', '.join(allowed)}, not {getattr(cfg, attr)!r}")
     return cfg

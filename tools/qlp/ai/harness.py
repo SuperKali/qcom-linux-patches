@@ -30,6 +30,7 @@ class Outcome:
     raw: str = ""           # last raw reply, for the log
     model: str = ""         # model that answered
     notes: list[str] = field(default_factory=list)  # kept even when the call succeeds, e.g. a model fallback
+    truncated: bool = False  # the last reply hit the output token limit
 
 
 class Budget:
@@ -128,6 +129,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         for k, v in reply.usage.items():
             out.usage[k] = out.usage.get(k, 0) + v
         data, errors = parse_reply(task, reply.text)
+        out.truncated = reply.truncated
         if errors:
             out.errors = errors + (["reply hit the output token limit"] if reply.truncated else [])
             if parse_retry and not reply.truncated:

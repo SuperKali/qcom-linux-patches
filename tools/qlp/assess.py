@@ -57,6 +57,35 @@ def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
     return state / "assess" / f"{cfg.model_for('triage')}-{cfg.prompt_version}" / f"{sha}.json"
 
 
+def _ask(n: str, batch: list, commits: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path):
+    """One batch. Returns the items, "split" when the reply was cut at the output limit, or None to stop the run."""
+    task = Task("T6", f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}", meta={"shas": [c.sha for c in batch]}, fields={
+        "FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
+    res = harness.run(task, cfg, state)
+    used = res.usage
+    log.info(f"batch {n}: {len(batch)} commits, {res.status}, {res.calls} call(s) to {res.model or cfg.model_for('triage')} "
+             f"in {res.seconds:.0f} s, tokens {used.get('input', 0)} in ({used.get('cached', 0)} cached) / {used.get('output', 0)} out"
+             + (" (from cache)" if res.cached else ""))
+    for e in res.notes + res.errors:
+        log.warn(f"batch {n}: {e}", title="assessment")
+    if res.prompt or res.raw:
+        with log.group(f"AI batch {n}: prompt and raw reply"):
+            log.console.print(f"[dim]system prompt: {res.system_chars} chars (static, cacheable)[/]")
+            log.console.print("[bold]user message[/]")
+            log.console.print(res.prompt, markup=False, highlight=False)
+            log.console.print("[bold]reply[/]")
+            log.console.print(res.raw, markup=False, highlight=False)
+    if res.status == "deferred":
+        log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the rest waits for the next run", title="assessment")
+        return None
+    if res.truncated and not res.data:
+        return "split"
+    if res.status != "ok" or not res.data:
+        log.warn(f"batch {n} rejected: {'; '.join(res.errors) or res.status}", title="assessment")
+        return []
+    return res.data["items"]
+
+
 def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path) -> dict[str, dict]:
     """Return sha -> assessment. Commits without an answer (AI off, quota, errors) are simply missing."""
     out: dict[str, dict] = {}
@@ -93,32 +122,27 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
     if cur:
         batches.append((cur, cur_json))
     log.info(f"{len(batches)} batches")
-    for i, (batch, commits) in enumerate(batches):
-        task = Task("T6", f"assess-{family}-{batch[0].sha[:12]}", meta={"shas": [c.sha for c in batch]}, fields={
-            "FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
-        n = i + 1
-        res = harness.run(task, cfg, state)
-        used = res.usage
-        log.info(f"batch {n}: {len(batch)} commits, {res.status}, {res.calls} call(s) to {res.model or cfg.model_for('triage')} in {res.seconds:.0f} s, "
-                 f"tokens {used.get('input', 0)} in ({used.get('cached', 0)} cached) / {used.get('output', 0)} out"
-                 + (" (from cache)" if res.cached else ""))
-        for e in res.notes + res.errors:
-            log.warn(f"batch {n}: {e}", title="assessment")
-        if res.prompt or res.raw:
-            with log.group(f"AI batch {n}: prompt and raw reply"):
-                log.console.print(f"[dim]system prompt: {res.system_chars} chars (static, cacheable)[/]")
-                log.console.print("[bold]user message[/]", highlight=False)
-                log.console.print(res.prompt, markup=False, highlight=False)
-                log.console.print("[bold]reply[/]", highlight=False)
-                log.console.print(res.raw, markup=False, highlight=False)
-        if res.status == "deferred":
-            log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the rest waits for the next run", title="assessment")
+    queue = [(str(i + 1), b, c) for i, (b, c) in enumerate(batches)]
+    failures = 0
+    while queue:
+        n, batch, commits = queue.pop(0)
+        res = _ask(n, batch, commits, family, base, profile, cfg, state)
+        if res is None:
             break
-        if res.status != "ok" or not res.data:
-            log.warn(f"batch {n} rejected: {'; '.join(res.errors) or res.status}", title="assessment")
+        failures = failures + 1 if res == [] else 0
+        if failures >= 2:
+            log.error("two batches in a row were rejected, stopping the assessment to save quota", title="assessment")
+            break
+        if res == "split":
+            if len(batch) == 1:
+                log.warn(f"batch {n}: one commit still overflows the output limit, it waits", title="assessment")
+                continue
+            half = len(batch) // 2
+            log.warn(f"batch {n}: reply cut at the output limit, splitting it in two", title="assessment")
+            queue[:0] = [(f"{n}a", batch[:half], commits[:half]), (f"{n}b", batch[half:], commits[half:])]
             continue
         subjects = {c.sha: c.subject for c in batch}
-        for item in res.data["items"]:
+        for item in res:
             show_decision(item, subjects.get(item["sha"], ""))
             out[item["sha"]] = item
             p = _cache_path(state, cfg, item["sha"])
