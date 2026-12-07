@@ -32,7 +32,7 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 
 Every file here is a 1:1 copy of what armbian/build ships, so a series moves between the two repos without any conversion. `qlp check` compares the two on every push.
 
-A daily job will follow the trees these patches come from: Radxa, Arduino, ROCKNIX, the Radxa and Arduino overlays, Linux stable and the kernel mailing lists. New commits that apply cleanly become a pull request here, one per board family and branch. Conflicts and unclear cases go through the AI step below, and nothing is merged without my review. After a merge the job prepares a branch on my armbian/build fork, and I open the Armbian pull request myself.
+A daily job will follow the trees these patches come from: Radxa, Arduino, ROCKNIX, the Radxa and Arduino overlays, Linux stable and the kernel mailing lists. New commits that apply cleanly become a pull request here, one per board family and branch. Conflicts and unclear cases go through the AI step below, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
 
 ## AI assistance
 
@@ -133,6 +133,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `./qlp ai` | Show the AI settings and prompt sizes |
 | `./qlp labels` | Show the PR labels, `--repo` to sync them |
 | `./qlp lint-prose <file>` | Check text for em dashes, semicolons, emoji and chatbot wording |
+| `./qlp access-check` | Probe the git, lore and API channels the tracker reads from ([last result](docs/access.md)) |
 
 The repo commands take `--family <name>` (repeatable) to work on one family only.
 
