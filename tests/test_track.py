@@ -29,4 +29,4 @@ def test_pr_body_escapes_untrusted_subjects():
                 "conflicts": []},
                {"sha": "b" * 40, "subject": "z", "status": "conflict", "reason": "", "patch_file": "", "conflicts": ["f.c"]}]}
     text = body(res, "https://paste.superkali.me/abc")
-    assert "@dev" not in text and "1 commits did not apply cleanly" in text and "Full log: https://paste.superkali.me/abc" in text
+    assert "@dev" not in text and "1 commits we need did not apply cleanly" in text and "Full log: https://paste.superkali.me/abc" in text

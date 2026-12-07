@@ -174,9 +174,9 @@ def cmd_access_check(a: argparse.Namespace) -> int:
 def cmd_track(a: argparse.Namespace) -> int:
     from .track import save, track
 
-    res = track(a.family[0], a.target, dry_run=a.dry_run, limit=a.limit)
-    order = {"picked": 0, "conflict": 1, "undecided": 2, "carried": 3, "ignored": 4, "skipped": 5}
-    shown = [c for c in res.candidates if a.all or c.status in ("picked", "conflict", "undecided")]
+    res = track(a.family[0], a.target, dry_run=a.dry_run, limit=a.limit, check_build=not a.no_build)
+    order = {"picked": 0, "conflict": 1, "maybe": 2, "pending": 3, "skipped": 4, "carried": 5, "ignored": 6}
+    shown = [c for c in res.candidates if a.all or c.status in ("picked", "conflict", "maybe", "pending")]
     r = Report(f"{a.family[0]}/{a.target} against {res.repo.split('github.com/')[-1].removesuffix('.git')} {res.branch}",
                ["Commit", "Subject", "Result", "Why", "Patch"])
     for c in sorted(shown, key=lambda c: order.get(c.status, 9)):
@@ -277,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--dry-run", action="store_true", help="do not write patch files")
     sp.add_argument("--limit", type=int, default=40, help="most patches per run (default: %(default)s)")
     sp.add_argument("--all", action="store_true", help="list every commit, not only the new ones")
+    sp.add_argument("--no-build", action="store_true", help="skip the build check of the backports")
     sp.add_argument("--json", metavar="FILE", help="write the full result as JSON")
     sp.set_defaults(fn=cmd_track)
     sp = sub.add_parser("pr", help="Commit the patches of a track result and open or update the rolling PR.")

@@ -25,37 +25,67 @@ def _link(repo: str, sha: str) -> str:
     return f"[`{sha[:12]}`]({base}/commit/{sha})" if base.startswith("https://github.com/") else f"`{sha[:12]}`"
 
 
+def _section(title: str, intro: str, header: list[str], rows: list[str], limit: int = SHOW) -> list[str]:
+    out = ["", f"<details><summary>{title}</summary>", "", intro, "", "| " + " | ".join(header) + " |",
+           "|" + "|".join([":--"] * len(header)) + "|"]
+    out += rows[:limit]
+    if len(rows) > limit:
+        out.append("| " + " | ".join([""] * (len(header) - 1) + [f"and {len(rows) - limit} more in the full log"]) + " |")
+    return out + ["", "</details>"]
+
+
 def body(res: dict, log_url: str | None) -> str:
     fam, tgt, branch = res["family"], res["target"], res["branch"]
     repo = res["repo"].split("github.com/")[-1].removesuffix(".git")
-    picked = [c for c in res["candidates"] if c["status"] == "picked"]
-    conflicts = [c for c in res["candidates"] if c["status"] == "conflict"]
-    undecided = [c for c in res["candidates"] if c["status"] == "undecided"]
+    by = lambda st: [c for c in res["candidates"] if c["status"] == st]  # noqa: E731
+    picked, conflicts, maybe, pending, skipped = by("picked"), by("conflict"), by("maybe"), by("pending"), by("skipped")
+    link = lambda c: _link(res["repo"], c["sha"])  # noqa: E731
     out = [
-        f"Commits from {repo} `{branch}` that the {fam} {tgt} series does not carry yet. "
-        f"Each one is cherry-picked onto our series and kept as its own commit and patch file, so you can drop any of them.",
+        f"Commits from {repo} `{branch}` that the {fam} {tgt} series does not carry yet and that our boards need. "
+        "Each one was checked against our kernel config and device tree, assessed by the AI for relevance, "
+        "and cherry-picked onto our series as its own commit, so you can drop any of them.",
         "",
-        "| Patch | Upstream | Subject | Why |",
-        "|:--|:--|:--|:--|",
+        "| Patch | Upstream | Subject | Hardware | Kind | Risk | Why |",
+        "|:--|:--|:--|:--|:--|:--|:--|",
     ]
-    out += [f"| `{c['patch_file']}` | {_link(res['repo'], c['sha'])} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in picked]
+    for c in picked:
+        a = c.get("ai") or {}
+        out.append(f"| `{c['patch_file']}` | {link(c)} | {_esc(c['subject'])} | {_esc(a.get('hardware', '-'))} | "
+                   f"{a.get('kind', '-')} | {a.get('risk', '-')} | {_esc(c['reason'])} |")
+    reviewed = [c for c in picked if c.get("review")]
+    if reviewed or res.get("review_summary"):
+        notes = [c for c in reviewed if c["review"]["verdict"] != "ok"]
+        out += ["", "**AI review.** " + _esc(res.get("review_summary") or "No summary.")]
+        if notes:
+            out += ["", "| Patch | Verdict | Notes | Test on the board |", "|:--|:--|:--|:--|"]
+            out += [f"| `{c['patch_file']}` | {c['review']['verdict']} | {_esc(' '.join(c['review']['notes']))} | "
+                    f"{_esc(c['review']['test'])} |" for c in notes]
+        tests = [c for c in reviewed if c["review"]["verdict"] == "ok"]
+        if tests:
+            out += _section(f"Board tests for the other {len(tests)} patches", "Suggested by the review, one per patch.",
+                            ["Patch", "Test"], [f"| `{c['patch_file']}` | {_esc(c['review']['test'])} |" for c in tests])
     if conflicts:
-        out += ["", f"<details><summary>{len(conflicts)} commits did not apply cleanly</summary>", "",
-                "They conflict with our series, often because our base is older than the vendor branch. "
-                "They come back on the next run, or after the base bump.", "",
-                "| Upstream | Subject | Files |", "|:--|:--|:--|"]
-        out += [f"| {_link(res['repo'], c['sha'])} | {_esc(c['subject'])} | {_esc(', '.join(c['conflicts']))} |" for c in conflicts]
-        out += ["", "</details>"]
-    if undecided:
-        out += ["", f"<details><summary>{len(undecided)} commits are waiting for a decision</summary>", "",
-                "They touch files outside the usual paths, or did not fit in this run. "
-                "Add the ones worth carrying to the family paths, or skip them in "
-                f"`decisions/{fam}.yaml`.", "",
-                "| Upstream | Subject | Why |", "|:--|:--|:--|"]
-        out += [f"| {_link(res['repo'], c['sha'])} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in undecided[:SHOW]]
-        if len(undecided) > SHOW:
-            out.append(f"| | and {len(undecided) - SHOW} more in the full log | |")
-        out += ["", "</details>"]
+        out += _section(f"{len(conflicts)} commits we need did not apply cleanly",
+                        "They conflict with our series, do not build on our base, or wait for one of these. "
+                        "Our base is older than the vendor branch, so many come back after the base bump.",
+                        ["Upstream", "Subject", "Files", "Why"],
+                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(', '.join(c['conflicts'][:4]))} | {_esc(c['reason'])} |"
+                         for c in conflicts])
+    if maybe:
+        out += _section(f"{len(maybe)} commits need your call",
+                        f"The AI could not tell from the commit alone. Take them by hand, or skip them in `decisions/{fam}.yaml`.",
+                        ["Upstream", "Subject", "Why"],
+                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in maybe])
+    if pending:
+        out += _section(f"{len(pending)} commits are waiting",
+                        "Not assessed yet (AI quota) or over the per-run limit. The next run picks them up.",
+                        ["Upstream", "Subject", "Why"],
+                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in pending])
+    if skipped:
+        out += _section(f"{len(skipped)} commits were skipped",
+                        "Not built in our kernel, device trees of other boards, or judged not useful for our boards.",
+                        ["Upstream", "Subject", "Why"],
+                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in skipped])
     out += ["", f"To skip a commit for good, list it in `decisions/{fam}.yaml`. Nothing here is merged without review."]
     if log_url:
         out += ["", f"Full log: {log_url}"]
@@ -112,8 +142,16 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
     for i in issues:
         log.warn(f"PR body: {i}")
     _git("push", "-q", "--force", push_url, f"HEAD:refs/heads/{branch}")
-    conflicts = any(c["status"] == "conflict" for c in res["candidates"])
-    labels = labels_for("backport", fam, tgt, {res["source"]}, {"needs-human"} if conflicts else set())
+    states = set()
+    if any(c["status"] in ("conflict", "maybe") for c in res["candidates"]):
+        states.add("needs-human")
+    if any(c.get("ai") for c in picked):
+        states.add("ai-picked")
+    if any(c["status"] == "pending" for c in res["candidates"]):
+        states.add("deferred")
+    risks = [(c.get("ai") or {}).get("risk") for c in picked]
+    risk = next((r for r in ("high", "medium", "low") if r in risks), None)
+    labels = labels_for("backport", fam, tgt, {res["source"]}, states, risk)
     title = f"{fam}/{tgt}: backport {len(picked)} commits from {res['source']} {res['branch']}"
     body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam}-{tgt}.md"
     body_file.write_text(text)

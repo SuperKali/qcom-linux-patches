@@ -19,7 +19,10 @@ from pathlib import Path
 import git as gitpython
 import yaml
 
-from . import log, relevance
+from . import build, evidence, log, relevance
+from .ai.config import load_config as ai_config
+from .assess import assess
+from .review import review
 from .apply import apply_series, ordered_patch_files
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
@@ -42,8 +45,11 @@ class Candidate:
     author: str
     paths: list[str]
     patch_id: str = ""
-    status: str = ""       # carried | ignored | skipped | undecided | picked | empty | conflict
+    status: str = ""       # carried | ignored | skipped | assess | picked | maybe | pending | conflict
     reason: str = ""
+    evidence: str = ""
+    ai: dict = field(default_factory=dict)
+    review: dict = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)
     patch_file: str = ""
 
@@ -59,6 +65,7 @@ class TrackResult:
     base: str
     candidates: list[Candidate] = field(default_factory=list)
     merges: list[str] = field(default_factory=list)
+    review_summary: str = ""
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -158,8 +165,8 @@ def _ignored(c: Candidate, target: str, rules: list[dict]) -> str | None:
     return None
 
 
-def board_compatibles(family: str, work: Path) -> set[str]:
-    """Compatible strings from our board device trees, their includes and our overlays."""
+def board_dt(family: str, work: Path) -> tuple[set[str], set[str]]:
+    """Compatible strings and the device tree files of our boards (dts plus every included dtsi)."""
     compats: set[str] = set()
     seen: set[Path] = set()
 
@@ -176,7 +183,24 @@ def board_compatibles(family: str, work: Path) -> set[str]:
         scan(work / "arch/arm64/boot/dts" / board["dtb"].replace(".dtb", ".dts"))
     for dtso in (target_dir(family, "edge") / "archive" / "overlay").glob("*.dtso"):
         compats.update(relevance.dts_compatibles(dtso.read_text(errors="replace")))
-    return compats
+    return compats, {str(p.relative_to(work)) for p in seen}
+
+
+def full_config(family: str, target: str, work: Path) -> dict[str, str]:
+    """Our kernel.config expanded with olddefconfig, so symbols on by default are visible."""
+    (work / ".config").write_text((target_dir(family, target) / "kernel.config").read_text())
+    r = subprocess.run(["make", "-s", "ARCH=arm64", "olddefconfig"], cwd=work, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(f"olddefconfig failed: {r.stderr.strip()[-300:]}")
+    return evidence.load_config(work / ".config")
+
+
+def profile(family: str, target: str, base: str, chain: set[str], paths: list[str]) -> str:
+    fam = load_family(family)
+    boards = ", ".join(f"{b['title']} ({b['dtb']})" for b in fam.get("boards", []))
+    return "\n".join([f"boards: {boards}", f"kernel: {target} branch on {base}",
+                      f"device tree chain: {', '.join(sorted(Path(c).name for c in chain))}",
+                      f"usual paths for this family: {', '.join(paths)}"])
 
 
 def _next_number(archive: Path, limit: int) -> int:
@@ -184,13 +208,51 @@ def _next_number(archive: Path, limit: int) -> int:
     return (max(nums) if nums else 0) + 1
 
 
-def _patch_name(work: Path, number: int) -> str:
+def _patch_name(work: Path, number: int, commit: str = "HEAD") -> str:
     with tempfile.TemporaryDirectory() as tmp:
-        out = git("format-patch", "-1", f"--start-number={number}", "-o", tmp, "HEAD", cwd=work)
+        out = git("format-patch", "-1", f"--start-number={number}", "-o", tmp, commit, cwd=work)
         return Path(out.splitlines()[-1]).name
 
 
-def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN) -> TrackResult:
+def pick_all(queue: list, work: Path, series: str, limit: int, family: str, target: str) -> list:
+    """Cherry-pick the queue onto the series commit in order. Returns (candidate, local sha) for each one applied."""
+    git("reset", "-q", "--hard", series, cwd=work)
+    env = {**os.environ, **IDENTITY}
+    applied = []
+    blocked: dict[str, str] = {}  # file -> sha of the conflicting commit that last touched it
+    for c in queue:
+        c.status, c.conflicts = "picked", []
+        waits = sorted({blocked[p] for p in c.paths if p in blocked})
+        if waits:
+            c.status, c.reason = "conflict", f"waits for {', '.join(w[:12] for w in waits)} (same files)"
+            c.conflicts = [p for p in c.paths if p in blocked]
+            blocked.update({p: c.sha for p in c.paths})
+            log.info(f"{c.sha[:12]} {c.subject}: {c.reason}")
+            continue
+        if len(applied) >= limit:
+            c.status, c.reason = "pending", f"over the {limit} patch limit for one run"
+            continue
+        r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "-x", "-s", c.sha],
+                           cwd=work, capture_output=True, text=True, env=env)
+        if r.returncode != 0:
+            status = git("status", "--porcelain", cwd=work)
+            conflicts = [l[3:] for l in status.splitlines() if l[:2] in ("UU", "AA", "DU", "UD", "AU", "UA")]
+            subprocess.run(["git", "cherry-pick", "--abort"], cwd=work, capture_output=True)
+            if not conflicts and ("empty" in r.stdout + r.stderr or "nothing to commit" in r.stdout + r.stderr):
+                c.status, c.reason = "carried", "already in our tree"
+                log.info(f"{c.sha[:12]} {c.subject}: already in our tree")
+                continue
+            c.status, c.conflicts = "conflict", conflicts
+            blocked.update({p: c.sha for p in c.paths})
+            c.reason = f"conflicts in {', '.join(conflicts) or 'unknown files'}"
+            log.warn(f"{c.sha[:12]} {c.subject}: {c.reason}", title=f"{family}/{target} conflict")
+            continue
+        applied.append((c, git("rev-parse", "HEAD", cwd=work)))
+        log.ok(f"{c.sha[:12]} {c.subject}")
+    return applied
+
+
+def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN, check_build: bool = True) -> TrackResult:
     fam = load_family(family)
     tconf = fam["targets"][target]
     source = next(s for s in tconf["sources"] if s["kind"] == "vendor-branch")
@@ -226,10 +288,13 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         git("add", "-A", cwd=work)
         subprocess.run(["git", "commit", "-q", "--no-verify", "-m", f"{family}/{target} series"], cwd=work, check=True,
                        env={**os.environ, **IDENTITY})
-        log.ok(f"{applied.applied} patches applied on {base_sha[:12]}")
+        series = git("rev-parse", "HEAD", cwd=work)
+        log.ok(f"{applied.applied} patches applied on {base_sha[:12]}, series commit {series[:12]}")
         ours = our_series(family, target)
-        compats = board_compatibles(family, work)
-        log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles")
+        compats, chain = board_dt(family, work)
+        config = full_config(family, target, work)
+        log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles, "
+                 f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
 
     rules = load_decisions(family)
     with log.group("Sort the candidates"):
@@ -244,53 +309,88 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             elif norm_subject(c.subject) in ours["subjects"]:
                 c.status, c.reason = "carried", "same subject"
             else:
-                diff = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", sha], capture_output=True,
-                                      text=True).stdout[:400000]
-                v = relevance.classify(c.paths, diff, source.get("paths", []), compats)
-                c.status = {"take": "picked", "skip": "skipped", "undecided": "undecided"}[v.decision]
-                c.reason = v.reason
-        counts = {s: len(res.by(s)) for s in ("carried", "ignored", "skipped", "undecided", "picked")}
+                msg = git("-C", str(KERNEL_GIT), "show", "-s", "--format=%B", sha)
+                ev = evidence.collect(c.paths, msg, work, config, chain, ours["subjects"], norm_subject)
+                c.evidence = ev.summary()
+                verdict, why = ev.verdict()
+                if verdict == "skip" and all(p.startswith(relevance.OTHER_ARCH + relevance.NOISE) for p in c.paths):
+                    why = "other architectures or test-only files"
+                c.status, c.reason = ("skipped", why) if verdict == "skip" else ("assess", c.evidence)
+        counts = {s: len(res.by(s)) for s in ("carried", "ignored", "skipped", "assess")}
         log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
 
+    log.console.print(f"[bold cyan]AI assessment of {len(res.by('assess'))} commits[/]")
+    cfg = ai_config()
+    answers = assess(res.by("assess"), family, lock["KERNELBRANCH"], profile(family, target, lock["KERNELBRANCH"], chain,
+                     source.get("paths", [])), cfg, REPO_ROOT / ".cache" / "ai")
+    from .assess import report as assess_report
+
+    assess_report(res.by("assess"), answers)
+    needed = {d for a in answers.values() if a["decision"] == "take" for d in a.get("depends_on", [])}
+    for c in res.by("assess"):
+        a = answers.get(c.sha)
+        if not a:
+            c.status, c.reason = "pending", "waiting for the AI assessment"
+            continue
+        c.ai = a
+        if a["decision"] == "take":
+            c.status, c.reason = "picked", a["reason"]
+        elif any(c.sha.startswith(d) or d.startswith(c.sha[:12]) for d in needed):
+            c.status, c.reason = "picked", f"needed by a commit we take. {a['reason']}"
+        else:
+            c.status, c.reason = ("maybe" if a["decision"] == "maybe" else "skipped"), a["reason"]
+    counts = {s: len(res.by(s)) for s in ("picked", "maybe", "skipped", "pending")}
+    log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
+
     archive = target_dir(family, target) / "archive"
+    queue = res.by("picked")
+    prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []))
+    dtbs = [b["dtb"] for b in fam.get("boards", [])]
+    applied: list = []
+    for attempt in range(1, 4):
+        with log.group(f"Cherry-pick {len(queue)} commits onto our series (attempt {attempt})"):
+            applied = pick_all(queue, work, series, limit, family, target)
+        if not applied:
+            break
+        excluded: dict[str, tuple[str, str]] = {}
+        built: dict[str, list[str]] = {}
+        if check_build and build.available():
+            with log.group(f"Build what the {len(applied)} backports touch"):
+                per = {c.sha: build.targets_for(c.paths, work, config, chain, dtbs) for c, _ in applied}
+                built = per
+                targets = list(dict.fromkeys(t for ts in per.values() for t in ts))
+                failed = build.build(work, targets)
+                for sha in build.culprits(failed, [c for c, _ in applied], chain):
+                    t = next((t for t in failed if t in per.get(sha, []) or t in ("prepare", "olddefconfig")), "")
+                    excluded[sha] = ("conflict", f"does not build on our base: {t}")
+        elif check_build:
+            log.warn("cross compiler not found, skipping the build check", title="build check")
+        if not excluded:
+            with log.group(f"AI review of {len(applied)} backports"):
+                reviews, summary = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai")
+                res.review_summary = summary
+                for c, _ in applied:
+                    rv = reviews.get(c.sha)
+                    if rv:
+                        c.review = rv
+                        if rv["verdict"] == "block":
+                            excluded[c.sha] = ("maybe", f"review blocked it: {'; '.join(rv['notes']) or 'see the log'}")
+        if not excluded:
+            break
+        for c in queue:
+            if c.sha in excluded:
+                c.status, c.reason = excluded[c.sha]
+                log.warn(f"{c.sha[:12]} {c.subject}: {c.reason}", title=f"{family}/{target}")
+        queue = [c for c in queue if c.sha not in excluded]
+
     number = _next_number(archive, tconf.get("numbering", {}).get("mine", [700])[0])
-    done = 0
-    env = {**os.environ, **IDENTITY}
-    with log.group(f"Cherry-pick onto our series ({'dry run' if dry_run else 'writing patches'})"):
-        blocked: dict[str, str] = {}  # file -> sha of the conflicting commit that last touched it
-        for c in res.by("picked"):
-            waits = sorted({blocked[p] for p in c.paths if p in blocked})
-            if waits:
-                c.status, c.reason = "conflict", f"waits for {', '.join(w[:12] for w in waits)} (same files)"
-                c.conflicts = [p for p in c.paths if p in blocked]
-                blocked.update({p: c.sha for p in c.paths})
-                log.info(f"{c.sha[:12]} {c.subject}: {c.reason}")
-                continue
-            if done >= limit:
-                c.status, c.reason = "undecided", f"over the {limit} patch limit for one run"
-                continue
-            r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "-x", "-s", c.sha],
-                               cwd=work, capture_output=True, text=True, env=env)
-            if r.returncode != 0:
-                status = git("status", "--porcelain", cwd=work)
-                conflicts = [l[3:] for l in status.splitlines() if l[:2] in ("UU", "AA", "DU", "UD", "AU", "UA")]
-                subprocess.run(["git", "cherry-pick", "--abort"], cwd=work, capture_output=True)
-                if not conflicts and ("empty" in r.stdout + r.stderr or "nothing to commit" in r.stdout + r.stderr):
-                    c.status, c.reason = "carried", "already in our tree"
-                    log.info(f"{c.sha[:12]} {c.subject}: already in our tree")
-                    continue
-                c.status, c.conflicts = "conflict", conflicts
-                blocked.update({p: c.sha for p in c.paths})
-                c.reason = f"conflicts in {', '.join(conflicts) or 'unknown files'}"
-                log.warn(f"{c.sha[:12]} {c.subject}: {c.reason}", title=f"{family}/{target} conflict")
-                continue
-            name = _patch_name(work, number)
-            c.patch_file = name
+    with log.group(f"Write {len(applied)} patches" + (" (dry run)" if dry_run else "")):
+        for c, local in applied:
+            c.patch_file = _patch_name(work, number, local)
             if not dry_run:
-                (archive / name).write_text(export_commit_as_patch(gitpython.Repo(work), "HEAD"))
-            log.ok(f"{name}  ({c.sha[:12]})")
+                (archive / c.patch_file).write_text(export_commit_as_patch(gitpython.Repo(work), local))
+            log.ok(c.patch_file)
             number += 1
-            done += 1
     return res
 
 
