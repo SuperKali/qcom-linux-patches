@@ -144,7 +144,8 @@ def cmd_ai(a: argparse.Namespace) -> int:
                 "context_lines", "context_lines_retry", "prompt_cache", "summaries", "triage", "prompt_version"):
         r.add(key, getattr(cfg, key))
     for name in ("triage", "review", "resolve", "summary", "diagnose"):
-        r.add(f"model for {name}", cfg.model_for(name))
+        r.add(f"task {name}", f"{cfg.model_for(name)}, reasoning {cfg.thinking_for(name)}, "
+                         f"up to {cfg.max_output_tokens.get(name, 4000)} output tokens")
     r.add("api key", f"{cfg.api_key_env} is {'set' if cfg.api_key else 'not set'}")
     r.print()
     t = Report("Static prompt per task (cached by the provider)", ["Task", "Schema", "Chars", "About tokens"], right=("Chars", "About tokens"))

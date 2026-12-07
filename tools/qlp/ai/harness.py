@@ -89,7 +89,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
     if cfg.mode == "off":
         return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
     model = cfg.model_for(task.schema_name)
-    cache = state_dir / "cache" / f"{task.cache_key(model)}.json"
+    thinking = cfg.thinking_for(task.schema_name)
+    cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking)}.json"
     if cache.exists():
         saved = json.loads(cache.read_text())
         out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True)
@@ -112,7 +113,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         if stop:
             return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
         try:
-            reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000), model=model)
+            reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000), model=model,
+                         thinking=thinking)
         except providers.Deferred as e:
             return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)
         except providers.ProviderError as e:

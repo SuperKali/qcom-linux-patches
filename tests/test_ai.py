@@ -161,6 +161,11 @@ def test_anthropic_call_caches_system_and_normalizes_usage(monkeypatch):
     assert r.usage == {"input": 100, "output": 5, "cached": 90}
 
 
+def test_thinking_per_task():
+    cfg = AIConfig(thinking={"summary": "disabled"})
+    assert cfg.thinking_for("summary") == "disabled" and cfg.thinking_for("triage") == "default"
+
+
 def test_thinking_disabled_is_sent(monkeypatch):
     monkeypatch.setenv("QLP_AI_API_KEY", "k")
     seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
@@ -198,7 +203,7 @@ class FakeModel:
     def __init__(self, *replies):
         self.replies, self.prompts = list(replies), []
 
-    def __call__(self, cfg, system, user, max_tokens, model=None):
+    def __call__(self, cfg, system, user, max_tokens, model=None, thinking=None):
         self.prompts.append(user)
         self.models = getattr(self, "models", []) + [model]
         if isinstance(self.replies[0], Exception):

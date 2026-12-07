@@ -27,14 +27,19 @@ max_calls_per_day: 80
 max_prompt_kb: 60
 context_lines: 20
 context_lines_retry: 80
-max_output_tokens:
-  resolve: 8000
+max_output_tokens:  # includes the reasoning tokens
+  triage: 16000
+  review: 16000
+  resolve: 16000
   summary: 1500
-  diagnose: 1000
-  triage: 8000
-  review: 4000
+  diagnose: 8000
 
 prompt_cache: true
-thinking: disabled   # reasoning tokens would eat the output budget of these short JSON answers
+thinking:            # reasoning per task: default lets the model reason, disabled answers right away
+  triage: default
+  review: default
+  resolve: default
+  diagnose: default
+  summary: disabled
 summaries: false     # the deterministic PR table is usually enough
 triage: true

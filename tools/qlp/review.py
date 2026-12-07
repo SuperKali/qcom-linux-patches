@@ -32,7 +32,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     todo = []
     for c, local in applied:
         diff = changed_lines(work, local)
-        key = hashlib.sha256(f"{cfg.model_for('review')}\0{cfg.prompt_version}\0{c.subject}\0{diff}".encode()).hexdigest()
+        key = hashlib.sha256(f"{cfg.model_for('review')}\0{cfg.thinking_for('review')}\0{cfg.prompt_version}\0{c.subject}\0{diff}".encode()).hexdigest()
         path = state / "review" / f"{key}.json"
         if path.exists():
             out[c.sha] = json.loads(path.read_text())

@@ -54,7 +54,7 @@ def report(cands: list, answers: dict[str, dict]) -> None:
 
 
 def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
-    return state / "assess" / f"{cfg.model_for('triage')}-{cfg.prompt_version}" / f"{sha}.json"
+    return state / "assess" / f"{cfg.model_for('triage')}-{cfg.thinking_for('triage')}-{cfg.prompt_version}" / f"{sha}.json"
 
 
 def _ask(n: str, batch: list, commits: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path):
@@ -92,8 +92,9 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
     todo = []
     for c in cands:
         p = _cache_path(state, cfg, c.sha)
-        # An answer from any model with the same prompt version is reused, so switching models costs nothing.
-        hits = [p] if p.exists() else sorted((state / "assess").glob(f"*-{cfg.prompt_version}/{c.sha}.json"))
+        # An answer from any model with the same reasoning mode and prompt version is reused.
+        pattern = f"*-{cfg.thinking_for('triage')}-{cfg.prompt_version}/{c.sha}.json"
+        hits = [p] if p.exists() else sorted((state / "assess").glob(pattern))
         if hits:
             out[c.sha] = json.loads(hits[0].read_text())
         else:

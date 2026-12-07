@@ -53,10 +53,12 @@ def _usage(api: str, u: dict) -> dict:
             "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)}
 
 
-def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, model: str | None = None) -> Reply:
+def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, model: str | None = None,
+             thinking: str | None = None) -> Reply:
     if not cfg.api_key:
         raise ProviderError(f"{cfg.api_key_env} is not set")
     model = model or cfg.model
+    thinking = thinking or (cfg.thinking if isinstance(cfg.thinking, str) else "default")
     if not model:
         raise ProviderError("no model configured, set model in ai.yaml or QLP_AI_MODEL")
     start = time.monotonic()
@@ -67,9 +69,9 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
         if cfg.prompt_cache:
             sys_block["cache_control"] = {"type": "ephemeral"}
         body = {"model": model, "max_tokens": max_tokens, "system": [sys_block], "messages": [{"role": "user", "content": prompt}]}
-        if cfg.thinking == "disabled":
+        if thinking == "disabled":
             body["thinking"] = {"type": "disabled"}
-        elif cfg.thinking == "enabled":
+        elif thinking == "enabled":
             body["thinking"] = {"type": "enabled", "budget_tokens": max(1024, max_tokens // 2)}
         data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
@@ -79,8 +81,8 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         if cfg.json_mode:
             body["response_format"] = {"type": "json_object"}
-        if cfg.thinking in ("disabled", "enabled"):
-            body["thinking"] = {"type": cfg.thinking}
+        if thinking in ("disabled", "enabled"):
+            body["thinking"] = {"type": thinking}
         data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s)
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
