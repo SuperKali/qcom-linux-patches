@@ -32,7 +32,7 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 
 Every file here is a 1:1 copy of what armbian/build ships, so a series moves between the two repos without any conversion. `qlp check` compares the two on every push.
 
-A daily job will follow the trees these patches come from: Radxa, Arduino, ROCKNIX, the Radxa and Arduino overlays, Linux stable and the kernel mailing lists. New commits that apply cleanly become a pull request here, one per board family and branch. Conflicts and unclear cases go through the AI step below, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
+A daily job will follow the trees these patches come from: Radxa, Arduino, ROCKNIX, the Radxa and Arduino overlays, Linux stable and the kernel mailing lists. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, and reviewed. What survives becomes a pull request here, one per board family and branch, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
 
 ## AI assistance
 
@@ -45,11 +45,12 @@ The AI helps where plain git gets stuck. It never decides on its own what gets m
 | T3 Base bump | one of our patches stops applying on a newer kernel | the refreshed patch, or "obsolete" |
 | T4 PR summary | optional, off by default | one line per commit, with risk and a test hint |
 | T5 Build failure | a backport applies but does not compile | likely cause, fix options, next steps |
-| T6 Relevance triage | a commit touches files outside our usual paths | take, skip or maybe, with a reason |
+| T6 Relevance | every new commit that touches code we build or our device tree | take, skip or maybe, with the hardware it affects, kind, risk and dependencies |
+| T7 Review | backports that applied and built | ok, concern or block per patch, notes and a board test |
 
 Every answer also lists the problems it found, how to fix each one, and the tests worth running on the board. Those end up in the pull request.
 
-Relevance is decided in two steps. A commit is taken without asking the AI when it touches our board files or uses a compatible string from our device trees. It is skipped when it only touches other architectures or other vendors. Only the commits left in between go to T6, in one batch with subjects, file lists and the first lines of each message.
+Relevance is decided in two steps. First, without any AI, each changed file is traced through the kernel Makefiles to the Kconfig symbol that builds it and checked against our full config, device tree files are checked against our board's include chain, and `Fixes:` tags are matched against the patches we carry. Commits that only touch code we do not build, or device trees of other boards, are skipped right there. Every other commit goes to T6 with that evidence, its message and an excerpt of the diff. Only the ones it takes are backported, then the touched objects and board DTBs are built with our config, and T7 reviews what built. A patch that fails the build or that the review blocks is taken out and the rest is rebuilt.
 
 The checks that run after every resolution, without the API key:
 

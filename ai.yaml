@@ -8,7 +8,7 @@
 #   OpenAI      api: openai     base_url: https://api.openai.com/v1       model: <model>   max_tokens_field: max_completion_tokens
 #   Any other   api: openai     base_url: <root including /v1>            model: <model>
 
-mode: local          # ci: run in the daily job | local: CI prepares tasks, qlp resolves them on your machine | off
+mode: ci           # ci: run in the daily job | local: CI prepares tasks, qlp resolves them on your machine | off
 api: anthropic
 base_url: https://api.z.ai/api/anthropic
 auth: bearer
@@ -16,8 +16,8 @@ model: glm-5.4
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
-max_calls_per_run: 10
-max_calls_per_day: 25
+max_calls_per_run: 40
+max_calls_per_day: 80
 max_prompt_kb: 60
 context_lines: 20
 context_lines_retry: 80
@@ -25,7 +25,8 @@ max_output_tokens:
   resolve: 8000
   summary: 1500
   diagnose: 1000
-  triage: 3000
+  triage: 4000
+  review: 4000
 
 prompt_cache: true
 summaries: false     # the deterministic PR table is usually enough
