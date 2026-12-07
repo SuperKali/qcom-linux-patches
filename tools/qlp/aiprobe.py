@@ -29,12 +29,9 @@ SAMPLE = [
 PROFILE = "Radxa Dragon Q6A: RTL8111H/K 1 GbE on PCIe0 (r8169), RA620 DP-to-HDMI bridge, UFS 3.1 module, Venus/Iris VPU on SC7280."
 
 VARIANTS = [
-    ("anthropic, nothing extra", "anthropic", {}),
-    ("anthropic, reasoning_effort low", "anthropic", {"reasoning_effort": "low"}),
     ("anthropic, output_config effort low", "anthropic", {"output_config": {"effort": "low"}}),
-    ("anthropic, thinking budget 1024", "anthropic", {"thinking": {"type": "enabled", "budget_tokens": 1024}}),
-    ("openai coding, reasoning_effort low", "openai", {"reasoning_effort": "low"}),
-    ("openai coding, reasoning_effort high", "openai", {"reasoning_effort": "high"}),
+    ("anthropic, output_config effort high", "anthropic", {"output_config": {"effort": "high"}}),
+    ("anthropic, output_config effort max", "anthropic", {"output_config": {"effort": "max"}}),
 ]
 OPENAI_CODING = "https://api.z.ai/api/coding/paas/v4"
 
@@ -71,6 +68,8 @@ def run(cfg: AIConfig) -> list[dict]:
                 row["status"] = choice.get("finish_reason", "")
             parsed, errors = parse_reply(task, text)
             row["items"] = len(parsed["items"]) if parsed else 0
+            for item in (parsed or {}).get("items", []):
+                log.info(f"  {label}: {item['sha'][:4]} {item['decision']:<5} {item['confidence']:<6} {item['reason'][:110]}")
             if errors:
                 row["status"] += f" ({errors[0][:50]})"
         except providers.ProviderError as e:
