@@ -97,6 +97,11 @@ def _annotate(kind: str, title: str, msg: str, file: str | None = None) -> None:
         sys.stdout.flush()
 
 
+def annotate(kind: str, title: str, msg: str) -> None:
+    """A GitHub warning or error annotation without a console line."""
+    _annotate(kind, title, msg)
+
+
 def info(msg: str) -> None:
     console.print(f"[dim]{_stamp()}[/] {msg}")
 
@@ -119,7 +124,7 @@ _depth = 0
 
 
 @contextlib.contextmanager
-def group(title: str):
+def group(title: str, timing: bool = True):
     """Collapsible group in GitHub Actions, a ruled section elsewhere. Prints the elapsed time.
     GitHub cannot nest groups, so an inner group becomes a plain heading."""
     global _depth
@@ -139,7 +144,8 @@ def group(title: str):
         yield
     finally:
         _depth -= 1
-        console.print(f"[dim]{_stamp()} {title}: {time.monotonic() - start:.1f} s[/]")
+        if timing:
+            console.print(f"[dim]{_stamp()} {title}: {time.monotonic() - start:.1f} s[/]")
         if outer:
             sys.stdout.flush()
             print("::endgroup::", flush=True)

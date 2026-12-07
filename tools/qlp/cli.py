@@ -192,18 +192,17 @@ def cmd_access_check(a: argparse.Namespace) -> int:
 
 
 def cmd_track(a: argparse.Namespace) -> int:
-    from .track import save, track
+    from .ai.config import load_config
+    from .layout import REPO_ROOT
+    from .track import save, summary, track
 
     res = track(a.family[0], a.target, dry_run=a.dry_run, limit=a.limit, check_build=not a.no_build)
-    order = {"picked": 0, "conflict": 1, "maybe": 2, "pending": 3, "skipped": 4, "carried": 5, "ignored": 6}
-    shown = [c for c in res.candidates if a.all or c.status in ("picked", "conflict", "maybe", "pending")]
-    r = Report(f"{a.family[0]}/{a.target} against {res.repo.split('github.com/')[-1].removesuffix('.git')} {res.branch}",
-               ["Commit", "Subject", "Result", "Why", "Patch"])
-    for c in sorted(shown, key=lambda c: order.get(c.status, 9)):
-        r.add(c.sha[:12], c.subject[:70], c.status, c.reason[:60], c.patch_file or "-")
-    counts = {s: len(res.by(s)) for s in order}
-    r.note(", ".join(f"{v} {k}" for k, v in counts.items() if v) + (" (use --all to list every commit)" if not a.all else ""))
-    r.print()
+    if a.all:
+        r = Report(f"{a.family[0]}/{a.target}: every commit", ["Commit", "Subject", "Result", "Why", "Patch"])
+        for c in res.candidates:
+            r.add(c.sha[:12], c.subject[:70], c.status, c.reason[:60], c.patch_file or "-")
+        r.print()
+    summary(res, load_config(), REPO_ROOT / ".cache" / "ai")
     if a.json:
         save(res, Path(a.json))
     return 0

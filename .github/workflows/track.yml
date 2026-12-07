@@ -66,6 +66,15 @@ jobs:
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
         run: ./qlp track --family ${{ matrix.family }} --target ${{ matrix.target }} --json "$RUNNER_TEMP/track.json"
 
+      - name: Keep the AI calls
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-calls-${{ matrix.family }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/ai-calls.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Save the caches
         if: always()
         uses: actions/cache/save@v4

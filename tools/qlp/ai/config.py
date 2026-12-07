@@ -35,6 +35,7 @@ class AIConfig:
     effort: object = "default"          # reasoning effort per task (low, high, max on GLM-5.4); default sends nothing
     effort_field: str = "output_config"  # output_config (Anthropic API, also Z.ai /api/anthropic) | reasoning_effort (OpenAI style)
     triage_escalate: str = "high"       # effort for a second look at commits the first pass left unclear, or off
+    review_escalate: str = "max"        # effort for a second look at patches the first review flagged, or off
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide
@@ -78,7 +79,8 @@ def load_config() -> AIConfig:
     bad = [m for m in modes if m not in ("default", "disabled", "enabled")]
     if bad:
         raise SystemExit(f"ai.yaml: thinking must be default, disabled or enabled, not {bad[0]!r}")
-    efforts = cfg.effort.values() if isinstance(cfg.effort, dict) else [cfg.effort]
+    efforts = list(cfg.effort.values() if isinstance(cfg.effort, dict) else [cfg.effort])
+    efforts += [e for e in (cfg.triage_escalate, cfg.review_escalate) if e != "off"]
     bad = [e for e in efforts if e not in ("default", "none", "minimal", "low", "medium", "high", "xhigh", "max")]
     if bad:
         raise SystemExit(f"ai.yaml: unknown effort {bad[0]!r}")

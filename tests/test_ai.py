@@ -306,7 +306,7 @@ def test_assess_asks_unclear_commits_again_at_higher_effort(tmp_path, monkeypatc
     cands = [SimpleNamespace(sha=s * 40, subject=s, author="x", paths=["a.c"], reason="r") for s in "ab"]
     efforts = []
 
-    def fake_ask(n, batch, commits, family, base, profile, cfg, state, effort=None):
+    def fake_ask(n, key, batch, commits, family, base, profile, cfg, state, effort=None):
         efforts.append((effort, [c.sha[0] for c in batch]))
         unclear = effort is None
         return [{"sha": c.sha, "decision": "maybe" if unclear and c.sha[0] == "b" else "take", "hardware": "", "kind": "fix",
@@ -319,23 +319,55 @@ def test_assess_asks_unclear_commits_again_at_higher_effort(tmp_path, monkeypatc
     assert out["b" * 40]["decision"] == "take" and out["b" * 40]["escalated"]
 
 
-def test_review_splits_a_batch_cut_at_the_output_limit(tmp_path, monkeypatch):
+def _review_case(monkeypatch, answer):
     from types import SimpleNamespace
     from qlp import review as R
 
     monkeypatch.setenv("QLP_AI_API_KEY", "k")
     applied = [(SimpleNamespace(sha=s * 40, subject=s, ai={}, reason="r"), s) for s in "abc"]
-    sizes = []
+    calls = []
 
-    def fake_ask(n, batch, family, base, profile, built, cfg, state):
-        sizes.append((n, len(batch)))
-        if len(batch) > 1 and n == "1":
-            return harness.Outcome("needs_human", truncated=True, errors=["cut"])
-        items = [{"sha": c.sha, "verdict": "ok", "notes": [], "test": "t"} for c, _, _ in batch]
-        return harness.Outcome("ok", data={"summary": "s", "items": items})
+    def fake_ask(n, key, batch, family, base, profile, built, cfg, state, effort, max_tokens):
+        calls.append((n, len(batch), effort))
+        return answer(n, batch, effort)
 
     monkeypatch.setattr(R, "_ask", fake_ask)
     monkeypatch.setattr(R, "changed_lines", lambda work, local: f"+{local}")
-    out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, AIConfig(mode="ci", model="m"), tmp_path)
-    assert sizes == [("1", 3), ("1a", 1), ("1b", 2)]
+    return R, applied, calls
+
+
+def _items(batch, verdict):
+    return harness.Outcome("ok", data={"summary": "s", "items": [
+        {"sha": c.sha, "verdict": verdict(c), "notes": ["n"] if verdict(c) != "ok" else [], "test": "t"} for c, _, _ in batch]})
+
+
+def test_review_splits_a_batch_cut_at_the_output_limit(tmp_path, monkeypatch):
+    def answer(n, batch, effort):
+        if n == "r1":
+            return harness.Outcome("needs_human", truncated=True, errors=["cut"])
+        return _items(batch, lambda c: "ok")
+
+    R, applied, calls = _review_case(monkeypatch, answer)
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max")
+    out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [("r1", 3, "high"), ("r1a", 1, "high"), ("r1b", 2, "high")]
     assert set(out) == {s * 40 for s in "abc"}
+
+
+def test_review_asks_flagged_patches_again_and_keeps_the_first_verdict_on_failure(tmp_path, monkeypatch):
+    def answer(n, batch, effort):
+        if effort == "high":
+            return _items(batch, lambda c: "concern" if c.sha[0] in "bc" else "ok")
+        if batch[0][0].sha[0] == "b":
+            return _items(batch, lambda c: "ok")
+        return harness.Outcome("needs_human", truncated=True, errors=["cut"])
+
+    R, applied, calls = _review_case(monkeypatch, answer)
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max")
+    out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [("r1", 3, "high"), ("m1", 1, "max"), ("m2", 1, "max")]
+    assert out["b" * 40]["verdict"] == "ok" and out["b" * 40]["escalated"]
+    assert out["c" * 40]["verdict"] == "concern" and not out["c" * 40].get("escalated")
+    calls.clear()
+    R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == []  # a second look without an answer is not repeated every run

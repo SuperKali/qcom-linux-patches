@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import re
 import subprocess
 import sys
@@ -17,9 +18,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import git as gitpython
+from rich.markup import escape
 import yaml
 
-from . import build, evidence, log, relevance
+from . import ailog, build, evidence, log, relevance
 from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
@@ -66,6 +68,7 @@ class TrackResult:
     candidates: list[Candidate] = field(default_factory=list)
     merges: list[str] = field(default_factory=list)
     review_summary: str = ""
+    build_seconds: float = 0.0
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -230,7 +233,6 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
             c.status, c.reason = "conflict", f"waits for {', '.join(w[:12] for w in waits)} (same files)"
             c.conflicts = [p for p in c.paths if p in blocked]
             blocked.update({p: c.sha for p in c.paths})
-            log.info(f"{c.sha[:12]} {c.subject}: {c.reason}")
             continue
         if len(applied) >= limit:
             c.status, c.reason = "pending", f"over the {limit} patch limit for one run"
@@ -243,16 +245,61 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
             subprocess.run(["git", "cherry-pick", "--abort"], cwd=work, capture_output=True)
             if not conflicts and ("empty" in r.stdout + r.stderr or "nothing to commit" in r.stdout + r.stderr):
                 c.status, c.reason = "carried", "already in our tree"
-                log.info(f"{c.sha[:12]} {c.subject}: already in our tree")
                 continue
             c.status, c.conflicts = "conflict", conflicts
             blocked.update({p: c.sha for p in c.paths})
             c.reason = f"conflicts in {', '.join(conflicts) or 'unknown files'}"
-            log.warn(f"{c.sha[:12]} {c.subject}: {c.reason}", title=f"{family}/{target} conflict")
+            log.annotate("warning", f"{family}/{target} conflict", f"{c.sha[:12]} {c.subject}: {c.reason}")
             continue
         applied.append((c, git("rev-parse", "HEAD", cwd=work)))
-        log.ok(f"{c.sha[:12]} {c.subject}")
+    log.ok(f"{len(applied)} applied, {sum(1 for c in queue if c.status == 'conflict')} conflicts or waiting")
     return applied
+
+
+def picks_table(queue: list, applied: list, res: TrackResult) -> None:
+    ailog.section("Cherry-pick and build")
+    built = f"built in {ailog.duration(res.build_seconds)}" if res.build_seconds else "build check skipped"
+    rows = [["[green]applied[/]", "", f"[bold]{len(applied)} commits[/]", built]]
+    for c in queue:
+        if c.status == "conflict":
+            waits = c.reason.startswith("waits")
+            rows.append(["[dim]waits[/]" if waits else "[yellow]conflict[/]", c.sha[:12], escape(c.subject),
+                         escape(c.reason.removeprefix("conflicts in ").replace(" (same files)", ""))])
+        elif c.status == "carried":
+            rows.append(["[dim]in tree[/]", c.sha[:12], escape(c.subject), "already in our tree"])
+    pending = sum(1 for c in queue if c.status == "pending")
+    if pending:
+        rows.append(["[yellow]pending[/]", "", f"{pending} commits", f"over the {MAX_PER_RUN} patch limit, next run"])
+    ailog.table([("status", {"min_width": 10}), ("commit", {"style": "dim", "min_width": 12}),
+                 ("subject", {"max_width": 64, "overflow": "ellipsis"}), ("detail", {"style": "dim", "max_width": 50, "overflow": "ellipsis"})], rows)
+
+
+def summary(res: TrackResult, cfg, state: Path) -> None:
+    """Totals of the run, printed last and copied to the job summary."""
+    from .ai.harness import Budget
+    import datetime as dt
+
+    ailog.section("Summary")
+    a, r = ailog.totals("assessment"), ailog.totals("review")
+    verdict = {v: sum(1 for c in res.candidates if c.review.get("verdict") == v) for v in ("ok", "concern", "block")}
+    rows = [["assessment", str(a.calls), ailog.tokens(a.output), ailog.duration(a.seconds),
+             f"[green]{len(res.by('picked')) + len(res.by('conflict'))} take[/]  [yellow]{len(res.by('maybe'))} maybe[/]  "
+             f"[dim]{len(res.by('skipped'))} skip[/]"],
+            ["cherry-pick", "", "", ailog.duration(res.build_seconds) if res.build_seconds else "",
+             f"[green]{sum(1 for c in res.candidates if c.patch_file)} applied[/]  [yellow]{len(res.by('conflict'))} conflict or waiting[/]  "
+             f"[dim]{len(res.by('pending'))} pending[/]"],
+            ["review", str(r.calls), ailog.tokens(r.output), ailog.duration(r.seconds),
+             f"[green]{verdict['ok']} ok[/]  [yellow]{verdict['concern']} concern[/]  [red]{verdict['block']} block[/]"]]
+    if a.wasted or r.wasted:
+        rows.append(["[dim]wasted[/]", "", f"[yellow]{ailog.tokens(a.wasted + r.wasted)}[/]", "",
+                     f"[dim]{a.cut + r.cut} replies cut at the limit or rejected[/]"])
+    ailog.table([("step", {}), ("calls", {"justify": "right"}), ("tokens out", {"justify": "right"}), ("time", {"justify": "right"}),
+                 ("result", {})], rows, rounded=True)
+    budget = Budget(cfg, state / "usage" / f"{dt.date.today():%Y-%m}.jsonl")
+    log.console.print(f"AI calls today [bold]{budget.today()}[/] of {cfg.max_calls_per_day}")
+    plain = [[re.sub(r"\[/?[^\]]*\]", "", cell) for cell in row] for row in rows]
+    ailog.step_summary("### " + f"{res.family}/{res.target} against {res.branch}\n\n| step | calls | tokens out | time | result |\n"
+                       "|:--|--:|--:|--:|:--|\n" + "\n".join("| " + " | ".join(r) + " |" for r in plain) + "\n")
 
 
 def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN, check_build: bool = True) -> TrackResult:
@@ -322,13 +369,15 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         counts = {s: len(res.by(s)) for s in ("carried", "ignored", "skipped", "assess")}
         log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
 
-    log.console.print(f"[bold cyan]AI assessment of {len(res.by('assess'))} commits[/]")
     cfg = ai_config()
-    answers = assess(res.by("assess"), family, lock["KERNELBRANCH"], profile(family, target, lock["KERNELBRANCH"], chain,
-                     source.get("paths", []), work), cfg, REPO_ROOT / ".cache" / "ai")
-    from .assess import report as assess_report
-
-    assess_report(res.by("assess"), answers)
+    prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
+    ailog.section("AI assessment", f"{cfg.model_for('triage')} · {len(res.by('assess'))} commits the filters could not decide")
+    titles = ", ".join(b.get("title", b["dtb"]) for b in fam.get("boards", []))
+    log.console.print(f"[dim]board profile:[/] {titles} · {sum(1 for l in prof.splitlines() if l.startswith('  - '))} components · "
+                      f"{len(prof.splitlines())} lines, sent with every call")
+    with log.group("Board profile sent to the AI"):
+        log.console.print(prof, markup=False, highlight=False)
+    answers = assess(res.by("assess"), family, lock["KERNELBRANCH"], prof, cfg, REPO_ROOT / ".cache" / "ai")
     needed = {d for a in answers.values() if a["decision"] == "take" for d in a.get("depends_on", [])}
     for c in res.by("assess"):
         a = answers.get(c.sha)
@@ -347,7 +396,6 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     archive = target_dir(family, target) / "archive"
     queue = res.by("picked")
-    prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
     dtbs = [b["dtb"] for b in fam.get("boards", [])]
     applied: list = []
     for attempt in range(1, 4):
@@ -358,6 +406,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         excluded: dict[str, tuple[str, str]] = {}
         built: dict[str, list[str]] = {}
         if check_build and build.available():
+            start = time.monotonic()
             with log.group(f"Build what the {len(applied)} backports touch"):
                 per = {c.sha: build.targets_for(c.paths, work, config, chain, dtbs) for c, _ in applied}
                 built = per
@@ -366,18 +415,21 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 for sha in build.culprits(failed, [c for c, _ in applied], chain):
                     t = next((t for t in failed if t in per.get(sha, []) or t in ("prepare", "olddefconfig")), "")
                     excluded[sha] = ("conflict", f"does not build on our base: {t}")
+            res.build_seconds = time.monotonic() - start
         elif check_build:
             log.warn("cross compiler not found, skipping the build check", title="build check")
         if not excluded:
-            with log.group(f"AI review of {len(applied)} backports"):
-                reviews, summary = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai")
-                res.review_summary = summary
-                for c, _ in applied:
-                    rv = reviews.get(c.sha)
-                    if rv:
-                        c.review = rv
-                        if rv["verdict"] == "block":
-                            excluded[c.sha] = ("maybe", f"review blocked it: {'; '.join(rv['notes']) or 'see the log'}")
+            picks_table(queue, applied, res)
+            ailog.section("AI review", f"{cfg.model_for('review')} · {len(applied)} backports · effort {cfg.effort_for('review')}, "
+                          f"flagged ones again at {cfg.review_escalate}")
+            reviews, rsum = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai")
+            res.review_summary = rsum
+            for c, _ in applied:
+                rv = reviews.get(c.sha)
+                if rv:
+                    c.review = rv
+                    if rv["verdict"] == "block":
+                        excluded[c.sha] = ("maybe", f"review blocked it: {'; '.join(rv['notes']) or 'see the log'}")
         if not excluded:
             break
         for c in queue:
