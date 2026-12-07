@@ -32,6 +32,8 @@ class AIConfig:
     max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
     thinking: object = "default"        # default | disabled | enabled, or a dict per schema name like models
+    effort: object = "default"          # reasoning effort per task (low, high, max on GLM-5.4); default sends nothing
+    effort_field: str = "reasoning_effort"  # reasoning_effort (top level, Z.ai and OpenAI) | output_config (Anthropic)
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide
@@ -49,6 +51,11 @@ class AIConfig:
         if isinstance(self.thinking, dict):
             return self.thinking.get(schema_name, "default")
         return self.thinking
+
+    def effort_for(self, schema_name: str) -> str:
+        if isinstance(self.effort, dict):
+            return self.effort.get(schema_name, "default")
+        return self.effort
 
     @property
     def provider_label(self) -> str:
@@ -70,7 +77,11 @@ def load_config() -> AIConfig:
     bad = [m for m in modes if m not in ("default", "disabled", "enabled")]
     if bad:
         raise SystemExit(f"ai.yaml: thinking must be default, disabled or enabled, not {bad[0]!r}")
-    for attr, allowed in (("mode", ("ci", "local", "off")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
+    efforts = cfg.effort.values() if isinstance(cfg.effort, dict) else [cfg.effort]
+    bad = [e for e in efforts if e not in ("default", "none", "minimal", "low", "medium", "high", "xhigh", "max")]
+    if bad:
+        raise SystemExit(f"ai.yaml: unknown effort {bad[0]!r}")
+    for attr, allowed in (("mode", ("ci", "local", "off")), ("effort_field", ("reasoning_effort", "output_config")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
         if getattr(cfg, attr) not in allowed:
             raise SystemExit(f"ai.yaml: {attr} must be one of {', '.join(allowed)}, not {getattr(cfg, attr)!r}")
     return cfg

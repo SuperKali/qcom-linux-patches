@@ -90,7 +90,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
     model = cfg.model_for(task.schema_name)
     thinking = cfg.thinking_for(task.schema_name)
-    cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking)}.json"
+    effort = cfg.effort_for(task.schema_name)
+    cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking + ':' + effort)}.json"
     if cache.exists():
         saved = json.loads(cache.read_text())
         out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True)
@@ -114,10 +115,14 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
             return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
         try:
             reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000), model=model,
-                         thinking=thinking)
+                         thinking=thinking, effort=effort)
         except providers.Deferred as e:
             return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)
         except providers.ProviderError as e:
+            if effort != "default" and re.search(r"HTTP 4\d\d", str(e)) and re.search(r"effort|output_config", str(e), re.I):
+                out.notes.append(f"effort {effort} was refused ({str(e)[:120]}), retried without it")
+                effort = "default"
+                continue
             if model != cfg.model and re.search(r"HTTP (400|404)", str(e)) and "model" in str(e).lower():
                 out.notes.append(f"{model} was refused ({str(e)[:120]}), fell back to {cfg.model}")
                 model = cfg.model

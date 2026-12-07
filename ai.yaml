@@ -33,11 +33,13 @@ max_output_tokens:  # includes the reasoning tokens
   diagnose: 8000
 
 prompt_cache: true
-thinking:            # reasoning per task: default lets the model reason, disabled answers right away
-  triage: default
-  review: default
-  resolve: default
-  diagnose: default
-  summary: disabled
+thinking: default     # GLM-5.4 and GLM-5.3-Flash refuse thinking disabled, keep the model default
+effort:               # reasoning effort per task, GLM-5.4 accepts low, high, max (max when nothing is sent)
+  triage: high
+  review: max
+  resolve: max
+  diagnose: high
+  summary: low
+effort_field: reasoning_effort
 summaries: false     # the deterministic PR table is usually enough
 triage: true

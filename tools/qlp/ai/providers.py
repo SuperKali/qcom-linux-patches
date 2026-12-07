@@ -54,7 +54,7 @@ def _usage(api: str, u: dict) -> dict:
 
 
 def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, model: str | None = None,
-             thinking: str | None = None) -> Reply:
+             thinking: str | None = None, effort: str | None = None) -> Reply:
     if not cfg.api_key:
         raise ProviderError(f"{cfg.api_key_env} is not set")
     model = model or cfg.model
@@ -73,6 +73,11 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
             body["thinking"] = {"type": "disabled"}
         elif thinking == "enabled":
             body["thinking"] = {"type": "enabled", "budget_tokens": max(1024, max_tokens // 2)}
+        if effort and effort != "default":
+            if cfg.effort_field == "output_config":
+                body["output_config"] = {"effort": effort}
+            else:
+                body["reasoning_effort"] = effort
         data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         truncated = data.get("stop_reason") == "max_tokens"
@@ -83,6 +88,8 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
             body["response_format"] = {"type": "json_object"}
         if thinking in ("disabled", "enabled"):
             body["thinking"] = {"type": thinking}
+        if effort and effort != "default":
+            body["reasoning_effort"] = effort
         data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s)
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""

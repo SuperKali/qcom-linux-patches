@@ -203,7 +203,7 @@ class FakeModel:
     def __init__(self, *replies):
         self.replies, self.prompts = list(replies), []
 
-    def __call__(self, cfg, system, user, max_tokens, model=None, thinking=None):
+    def __call__(self, cfg, system, user, max_tokens, model=None, thinking=None, effort=None):
         self.prompts.append(user)
         self.models = getattr(self, "models", []) + [model]
         if isinstance(self.replies[0], Exception):
@@ -276,3 +276,15 @@ def test_per_task_model_and_fallback(tmp_path):
     out = harness.run(task, cfg, tmp_path, call=model)
     assert out.status == "ok" and model.models == ["flash", "big"]
     assert any("fell back to big" in n for n in out.notes)
+
+
+def test_effort_is_sent_per_task(monkeypatch):
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    cfg = AIConfig(model="m", effort={"triage": "high"})
+    assert cfg.effort_for("triage") == "high" and cfg.effort_for("review") == "default"
+    seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
+    providers.complete(cfg, "s", "u", effort="high")
+    assert seen["body"]["reasoning_effort"] == "high"
+    seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
+    providers.complete(AIConfig(model="m", effort_field="output_config"), "s", "u", effort="max")
+    assert seen["body"]["output_config"] == {"effort": "max"}
