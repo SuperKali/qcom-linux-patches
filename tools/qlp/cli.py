@@ -171,6 +171,32 @@ def cmd_access_check(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_track(a: argparse.Namespace) -> int:
+    from .track import save, track
+
+    res = track(a.family[0], a.target, dry_run=a.dry_run, limit=a.limit)
+    order = {"picked": 0, "conflict": 1, "undecided": 2, "carried": 3, "ignored": 4, "skipped": 5}
+    shown = [c for c in res.candidates if a.all or c.status in ("picked", "conflict", "undecided")]
+    r = Report(f"{a.family[0]}/{a.target} against {res.repo.split('github.com/')[-1].removesuffix('.git')} {res.branch}",
+               ["Commit", "Subject", "Result", "Why", "Patch"])
+    for c in sorted(shown, key=lambda c: order.get(c.status, 9)):
+        r.add(c.sha[:12], c.subject[:70], c.status, c.reason[:60], c.patch_file or "-")
+    counts = {s: len(res.by(s)) for s in order}
+    r.note(", ".join(f"{v} {k}" for k, v in counts.items() if v) + (" (use --all to list every commit)" if not a.all else ""))
+    r.print()
+    if a.json:
+        save(res, Path(a.json))
+    return 0
+
+
+def cmd_pr(a: argparse.Namespace) -> int:
+    from .pr import open_or_update
+
+    with log.group("Open or update the pull request"):
+        open_or_update(a.json, a.log_url or None, a.push_url)
+    return 0
+
+
 def cmd_paste(a: argparse.Namespace) -> int:
     import os
 
@@ -223,6 +249,19 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(fn=cmd_access_check)
     sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
 
+    sp = sub.add_parser("track", help="Find vendor commits our series is missing and backport them.")
+    sp.add_argument("--family", action="append", required=True, metavar="NAME")
+    sp.add_argument("--target", default="edge", metavar="BRANCH", help="Armbian branch (default: %(default)s)")
+    sp.add_argument("--dry-run", action="store_true", help="do not write patch files")
+    sp.add_argument("--limit", type=int, default=40, help="most patches per run (default: %(default)s)")
+    sp.add_argument("--all", action="store_true", help="list every commit, not only the new ones")
+    sp.add_argument("--json", metavar="FILE", help="write the full result as JSON")
+    sp.set_defaults(fn=cmd_track)
+    sp = sub.add_parser("pr", help="Commit the patches of a track result and open or update the rolling PR.")
+    sp.add_argument("--json", required=True, metavar="FILE", help="result written by qlp track --json")
+    sp.add_argument("--log-url", metavar="URL", help="full log link for the PR body")
+    sp.add_argument("--push-url", required=True, metavar="URL", help="authenticated remote to push the bot branch to")
+    sp.set_defaults(fn=cmd_pr)
     sp = sub.add_parser("paste", help="Upload a log file to the paste server, colors kept and secrets redacted.")
     sp.add_argument("file", metavar="FILE")
     sp.add_argument("--title", help="label for the job summary link")

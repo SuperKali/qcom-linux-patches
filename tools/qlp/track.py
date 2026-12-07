@@ -1,0 +1,299 @@
+"""Track a vendor branch and backport what our series is missing.
+
+Stateless by design: every run starts from main, so the rolling pull request is rebuilt from scratch
+and only changes when the result changes. Patches the maintainer does not want go in decisions/<family>.yaml.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import git as gitpython
+import yaml
+
+from . import log, relevance
+from .apply import apply_series, ordered_patch_files
+from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
+from .layout import REPO_ROOT, load_family, target_dir
+
+sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
+from common.patching_utils import export_commit_as_patch  # noqa: E402
+
+MAX_PER_RUN = 40
+IDENTITY = {"GIT_AUTHOR_NAME": "SuperKali", "GIT_AUTHOR_EMAIL": "hello@superkali.me",
+            "GIT_COMMITTER_NAME": "SuperKali", "GIT_COMMITTER_EMAIL": "hello@superkali.me"}
+SUBJECT_PREFIX = re.compile(r"^(\[[^\]]*\]\s*|(FROMLIST|FROMGIT|UPSTREAM|BACKPORT|PENDING|ANDROID|WIP)\s*:\s*)+", re.I)
+CHERRY = re.compile(r"\(cherry picked from commit ([0-9a-f]{12,40})\)")
+VERSION = re.compile(r"(\d+)")
+
+
+@dataclass
+class Candidate:
+    sha: str
+    subject: str
+    author: str
+    paths: list[str]
+    patch_id: str = ""
+    status: str = ""       # carried | ignored | skipped | undecided | picked | empty | conflict
+    reason: str = ""
+    conflicts: list[str] = field(default_factory=list)
+    patch_file: str = ""
+
+
+@dataclass
+class TrackResult:
+    family: str
+    target: str
+    source: str
+    repo: str
+    branch: str
+    tip: str
+    base: str
+    candidates: list[Candidate] = field(default_factory=list)
+    merges: list[str] = field(default_factory=list)
+
+    def by(self, status: str) -> list[Candidate]:
+        return [c for c in self.candidates if c.status == status]
+
+
+def norm_subject(subject: str) -> str:
+    return " ".join(SUBJECT_PREFIX.sub("", subject).lower().split())
+
+
+def _version_key(name: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in VERSION.findall(name))
+
+
+def newest_branch(repo: str, pattern: str) -> tuple[str, str]:
+    out = subprocess.run(["git", "ls-remote", "--heads", repo], capture_output=True, text=True, check=True, timeout=120).stdout
+    heads = {line.split("refs/heads/", 1)[1]: line.split()[0] for line in out.splitlines() if "refs/heads/" in line}
+    match = sorted((b for b in heads if re.match(pattern, b)), key=_version_key)
+    if not match:
+        raise RuntimeError(f"no branch in {repo} matches {pattern}")
+    return match[-1], heads[match[-1]]
+
+
+def _github_slug(url: str) -> str | None:
+    m = re.match(r"https://github\.com/([^/]+/[^/.]+)", url)
+    return m.group(1) if m else None
+
+
+def ahead_by(repo: str, base_sha: str, branch: str) -> int | None:
+    """Commits on branch after base, from the GitHub compare API. None if unknown."""
+    slug = _github_slug(repo)
+    if not slug:
+        return None
+    req = urllib.request.Request(f"https://api.github.com/repos/{slug}/compare/{base_sha}...{branch}",
+                                 headers={"accept": "application/vnd.github+json", "user-agent": "qlp/1.0"})
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        req.add_header("authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read())
+    except Exception as e:
+        log.warn(f"compare API failed ({e}), falling back to a capped fetch")
+        return None
+    if data.get("status") not in ("ahead", "identical"):
+        log.warn(f"{branch} is {data.get('status')} relative to {base_sha[:12]}, not a plain branch on the tag")
+        return None
+    return int(data["ahead_by"])
+
+
+def fetch_vendor(repo: str, branch: str, depth: int) -> str:
+    local = f"refs/qlp/vendor/{branch}"
+    git("-C", str(KERNEL_GIT), "fetch", "-q", f"--depth={depth}", "--no-tags", repo, f"+refs/heads/{branch}:{local}")
+    return git("-C", str(KERNEL_GIT), "rev-parse", local)
+
+
+def _patch_id(text: str) -> str:
+    r = subprocess.run(["git", "patch-id", "--stable"], input=text, capture_output=True, text=True)
+    return r.stdout.split()[0] if r.stdout.strip() else ""
+
+
+def commit_info(sha: str) -> Candidate:
+    meta = git("-C", str(KERNEL_GIT), "show", "-s", "--format=%s%x00%an <%ae>", sha).split("\0")
+    paths = git("-C", str(KERNEL_GIT), "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines()
+    show = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", sha], capture_output=True, text=True).stdout
+    return Candidate(sha=sha, subject=meta[0], author=meta[1], paths=paths, patch_id=_patch_id(show))
+
+
+def our_series(family: str, target: str) -> dict[str, set[str]]:
+    """Identity keys of every patch we carry: normalized subjects, patch-ids and cherry-picked shas."""
+    keys = {"subjects": set(), "patch_ids": set(), "shas": set()}
+    for pf in ordered_patch_files(target_dir(family, target) / "archive"):
+        text = Path(pf.full_file_path()).read_text(errors="replace")
+        for m in re.finditer(r"^Subject: (.+)$", text, re.M):
+            keys["subjects"].add(norm_subject(m.group(1)))
+        keys["shas"] |= {s[:12] for s in CHERRY.findall(text)}
+        pid = _patch_id(text)
+        if pid:
+            keys["patch_ids"].add(pid)
+    return keys
+
+
+def load_decisions(family: str) -> list[dict]:
+    path = REPO_ROOT / "decisions" / f"{family}.yaml"
+    if not path.exists():
+        return []
+    return (yaml.safe_load(path.read_text()) or {}).get("ignore", [])
+
+
+def _ignored(c: Candidate, target: str, rules: list[dict]) -> str | None:
+    for r in rules:
+        if r.get("target") and r["target"] != target:
+            continue
+        if r.get("sha") and c.sha.startswith(r["sha"]):
+            return r.get("reason", "ignored")
+        if r.get("subject") and norm_subject(r["subject"]) == norm_subject(c.subject):
+            return r.get("reason", "ignored")
+    return None
+
+
+def board_compatibles(family: str, work: Path) -> set[str]:
+    """Compatible strings from our board device trees, their includes and our overlays."""
+    compats: set[str] = set()
+    seen: set[Path] = set()
+
+    def scan(path: Path) -> None:
+        if path in seen or not path.exists():
+            return
+        seen.add(path)
+        text = path.read_text(errors="replace")
+        compats.update(relevance.dts_compatibles(text))
+        for inc in re.findall(r'#include\s+"([^"]+\.dtsi)"', text):
+            scan(path.parent / inc)
+
+    for board in load_family(family).get("boards", []):
+        scan(work / "arch/arm64/boot/dts" / board["dtb"].replace(".dtb", ".dts"))
+    for dtso in (target_dir(family, "edge") / "archive" / "overlay").glob("*.dtso"):
+        compats.update(relevance.dts_compatibles(dtso.read_text(errors="replace")))
+    return compats
+
+
+def _next_number(archive: Path, limit: int) -> int:
+    nums = [int(p.name[:4]) for p in archive.glob("[0-9][0-9][0-9][0-9]-*.patch") if int(p.name[:4]) < limit]
+    return (max(nums) if nums else 0) + 1
+
+
+def _patch_name(work: Path, number: int) -> str:
+    with tempfile.TemporaryDirectory() as tmp:
+        out = git("format-patch", "-1", f"--start-number={number}", "-o", tmp, "HEAD", cwd=work)
+        return Path(out.splitlines()[-1]).name
+
+
+def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN) -> TrackResult:
+    fam = load_family(family)
+    tconf = fam["targets"][target]
+    source = next(s for s in tconf["sources"] if s["kind"] == "vendor-branch")
+    lock = yaml.safe_load((REPO_ROOT / "families" / family / "armbian.lock.yaml").read_text())["targets"][target]
+    ensure_cache()
+
+    with log.group(f"Find the newest {source['id']} branch"):
+        branch, tip = newest_branch(source["repo"], source["branch_pattern"])
+        tag = "v" + ".".join(str(n) for n in _version_key(branch))
+        log.info(f"{source['repo']} {branch} at {tip[:12]}, starts from {tag}")
+
+    with log.group(f"Fetch {tag} and {branch}"):
+        vbase = fetch_base(None, f"tag:{tag}")
+        n = ahead_by(source["repo"], vbase, branch)
+        depth = (n + 1) if n is not None else 1500
+        log.info(f"{branch} is {n if n is not None else 'an unknown number of'} commits ahead of {tag}, fetching depth {depth}")
+        vtip = fetch_vendor(source["repo"], branch, depth)
+        merges = git("-C", str(KERNEL_GIT), "rev-list", "--merges", f"{vbase}..{vtip}").splitlines()
+        shas = git("-C", str(KERNEL_GIT), "rev-list", "--reverse", "--no-merges", "--topo-order", f"{vbase}..{vtip}").splitlines()
+        log.ok(f"{len(shas)} commits to look at, {len(merges)} merges")
+
+    res = TrackResult(family, target, source["id"], source["repo"], branch, vtip, lock["KERNELBRANCH"],
+                      merges=[m[:12] for m in merges])
+    for m in merges:
+        log.warn(f"merge {m[:12]} in {branch}: changes made inside merges are not tracked", title=f"{family}/{target}")
+
+    with log.group(f"Build our series on {lock['KERNELBRANCH']}"):
+        base_sha = fetch_base(lock.get("KERNELSOURCE"), lock["KERNELBRANCH"])
+        work = worktree(f"track-{family}-{target}", base_sha)
+        applied = apply_series(family, target, work)
+        if applied.failed:
+            raise RuntimeError(f"our series does not apply: {', '.join(applied.failed)}")
+        git("add", "-A", cwd=work)
+        subprocess.run(["git", "commit", "-q", "--no-verify", "-m", f"{family}/{target} series"], cwd=work, check=True,
+                       env={**os.environ, **IDENTITY})
+        log.ok(f"{applied.applied} patches applied on {base_sha[:12]}")
+        ours = our_series(family, target)
+        compats = board_compatibles(family, work)
+        log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles")
+
+    rules = load_decisions(family)
+    with log.group("Sort the candidates"):
+        for sha in shas:
+            c = commit_info(sha)
+            res.candidates.append(c)
+            why = _ignored(c, target, rules)
+            if why:
+                c.status, c.reason = "ignored", why
+            elif sha[:12] in ours["shas"] or c.patch_id in ours["patch_ids"]:
+                c.status, c.reason = "carried", "same commit or same diff"
+            elif norm_subject(c.subject) in ours["subjects"]:
+                c.status, c.reason = "carried", "same subject"
+            else:
+                diff = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", sha], capture_output=True,
+                                      text=True).stdout[:400000]
+                v = relevance.classify(c.paths, diff, source.get("paths", []), compats)
+                c.status = {"take": "picked", "skip": "skipped", "undecided": "undecided"}[v.decision]
+                c.reason = v.reason
+        counts = {s: len(res.by(s)) for s in ("carried", "ignored", "skipped", "undecided", "picked")}
+        log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
+
+    archive = target_dir(family, target) / "archive"
+    number = _next_number(archive, tconf.get("numbering", {}).get("mine", [700])[0])
+    done = 0
+    env = {**os.environ, **IDENTITY}
+    with log.group(f"Cherry-pick onto our series ({'dry run' if dry_run else 'writing patches'})"):
+        blocked: dict[str, str] = {}  # file -> sha of the conflicting commit that last touched it
+        for c in res.by("picked"):
+            waits = sorted({blocked[p] for p in c.paths if p in blocked})
+            if waits:
+                c.status, c.reason = "conflict", f"waits for {', '.join(w[:12] for w in waits)} (same files)"
+                c.conflicts = [p for p in c.paths if p in blocked]
+                blocked.update({p: c.sha for p in c.paths})
+                log.info(f"{c.sha[:12]} {c.subject}: {c.reason}")
+                continue
+            if done >= limit:
+                c.status, c.reason = "undecided", f"over the {limit} patch limit for one run"
+                continue
+            r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "-x", "-s", c.sha],
+                               cwd=work, capture_output=True, text=True, env=env)
+            if r.returncode != 0:
+                status = git("status", "--porcelain", cwd=work)
+                conflicts = [l[3:] for l in status.splitlines() if l[:2] in ("UU", "AA", "DU", "UD", "AU", "UA")]
+                subprocess.run(["git", "cherry-pick", "--abort"], cwd=work, capture_output=True)
+                if not conflicts and ("empty" in r.stdout + r.stderr or "nothing to commit" in r.stdout + r.stderr):
+                    c.status, c.reason = "carried", "already in our tree"
+                    log.info(f"{c.sha[:12]} {c.subject}: already in our tree")
+                    continue
+                c.status, c.conflicts = "conflict", conflicts
+                blocked.update({p: c.sha for p in c.paths})
+                c.reason = f"conflicts in {', '.join(conflicts) or 'unknown files'}"
+                log.warn(f"{c.sha[:12]} {c.subject}: {c.reason}", title=f"{family}/{target} conflict")
+                continue
+            name = _patch_name(work, number)
+            c.patch_file = name
+            if not dry_run:
+                (archive / name).write_text(export_commit_as_patch(gitpython.Repo(work), "HEAD"))
+            log.ok(f"{name}  ({c.sha[:12]})")
+            number += 1
+            done += 1
+    return res
+
+
+def save(res: TrackResult, path: Path) -> None:
+    path.write_text(json.dumps({**asdict(res), "candidates": [asdict(c) for c in res.candidates]}, indent=1))
+
