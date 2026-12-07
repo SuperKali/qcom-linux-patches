@@ -4,7 +4,10 @@
 #
 # Examples
 #   Anthropic   api: anthropic  base_url: https://api.anthropic.com       auth: x-api-key  model: claude-sonnet-5-5
-#   Z.ai GLM    api: anthropic  base_url: https://api.z.ai/api/anthropic  auth: bearer     model: glm-5.4
+#   Z.ai GLM    api: anthropic  base_url: https://api.z.ai/api/anthropic  auth: bearer     model: glm-5.4       # default, for conflict resolution, review and build diagnosis
+models:              # faster, cheaper model for the repetitive tasks
+  triage: glm-5.3-flash
+  summary: glm-5.3-flash
 #   OpenAI      api: openai     base_url: https://api.openai.com/v1       model: <model>   max_tokens_field: max_completion_tokens
 #   Any other   api: openai     base_url: <root including /v1>            model: <model>
 
@@ -12,7 +15,10 @@ mode: ci           # ci: run in the daily job | local: CI prepares tasks, qlp re
 api: anthropic
 base_url: https://api.z.ai/api/anthropic
 auth: bearer
-model: glm-5.4
+model: glm-5.4       # default, for conflict resolution, review and build diagnosis
+models:              # faster, cheaper model for the repetitive tasks
+  triage: glm-5.3-flash
+  summary: glm-5.3-flash
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits

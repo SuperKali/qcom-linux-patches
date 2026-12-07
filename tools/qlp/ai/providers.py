@@ -53,10 +53,11 @@ def _usage(api: str, u: dict) -> dict:
             "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)}
 
 
-def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000) -> Reply:
+def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, model: str | None = None) -> Reply:
     if not cfg.api_key:
         raise ProviderError(f"{cfg.api_key_env} is not set")
-    if not cfg.model:
+    model = model or cfg.model
+    if not model:
         raise ProviderError("no model configured, set model in ai.yaml or QLP_AI_MODEL")
     start = time.monotonic()
     base = cfg.base_url.rstrip("/")
@@ -66,12 +67,12 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000) ->
         if cfg.prompt_cache:
             sys_block["cache_control"] = {"type": "ephemeral"}
         data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers},
-                     {"model": cfg.model, "max_tokens": max_tokens, "system": [sys_block],
+                     {"model": model, "max_tokens": max_tokens, "system": [sys_block],
                       "messages": [{"role": "user", "content": prompt}]}, cfg.timeout_s)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         truncated = data.get("stop_reason") == "max_tokens"
     else:
-        body = {"model": cfg.model, cfg.max_tokens_field: max_tokens,
+        body = {"model": model, cfg.max_tokens_field: max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         if cfg.json_mode:
             body["response_format"] = {"type": "json_object"}
@@ -79,5 +80,5 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000) ->
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
         truncated = choice.get("finish_reason") == "length"
-    return Reply(text=text, model=data.get("model", cfg.model), usage=_usage(cfg.api, data.get("usage") or {}),
+    return Reply(text=text, model=data.get("model", model), usage=_usage(cfg.api, data.get("usage") or {}),
                  duration_s=round(time.monotonic() - start, 1), truncated=truncated)

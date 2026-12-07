@@ -32,7 +32,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     todo = []
     for c, local in applied:
         diff = changed_lines(work, local)
-        key = hashlib.sha256(f"{cfg.model}\0{cfg.prompt_version}\0{c.subject}\0{diff}".encode()).hexdigest()
+        key = hashlib.sha256(f"{cfg.model_for('review')}\0{cfg.prompt_version}\0{c.subject}\0{diff}".encode()).hexdigest()
         path = state / "review" / f"{key}.json"
         if path.exists():
             out[c.sha] = json.loads(path.read_text())
@@ -51,9 +51,9 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
             "FAMILY": family, "BASE": base, "PROFILE": profile, "PATCHES_JSON": json.dumps(patches, indent=1)})
         res = harness.run(task, cfg, state)
         used = res.usage
-        log.info(f"review batch {n}: {len(batch)} patches, {res.status}, {res.calls} call(s) in {res.seconds:.0f} s, "
+        log.info(f"review batch {n}: {len(batch)} patches, {res.status}, {res.calls} call(s) to {res.model or cfg.model_for('review')} in {res.seconds:.0f} s, "
                  f"tokens {used.get('input', 0)} in ({used.get('cached', 0)} cached) / {used.get('output', 0)} out")
-        for e in res.errors:
+        for e in res.notes + res.errors:
             log.warn(f"review batch {n}: {e}", title="review")
         if res.prompt or res.raw:
             with log.group(f"AI review batch {n}: prompt and raw reply"):

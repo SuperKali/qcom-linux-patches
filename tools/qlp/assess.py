@@ -54,7 +54,7 @@ def report(cands: list, answers: dict[str, dict]) -> None:
 
 
 def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
-    return state / "assess" / f"{cfg.model}-{cfg.prompt_version}" / f"{sha}.json"
+    return state / "assess" / f"{cfg.model_for('triage')}-{cfg.prompt_version}" / f"{sha}.json"
 
 
 def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path) -> dict[str, dict]:
@@ -97,10 +97,10 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
         n = i + 1
         res = harness.run(task, cfg, state)
         used = res.usage
-        log.info(f"batch {n}: {len(batch)} commits, {res.status}, {res.calls} call(s) to {cfg.provider_label} in {res.seconds:.0f} s, "
+        log.info(f"batch {n}: {len(batch)} commits, {res.status}, {res.calls} call(s) to {res.model or cfg.model_for('triage')} in {res.seconds:.0f} s, "
                  f"tokens {used.get('input', 0)} in ({used.get('cached', 0)} cached) / {used.get('output', 0)} out"
                  + (" (from cache)" if res.cached else ""))
-        for e in res.errors:
+        for e in res.notes + res.errors:
             log.warn(f"batch {n}: {e}", title="assessment")
         if res.prompt or res.raw:
             with log.group(f"AI batch {n}: prompt and raw reply"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -27,6 +28,8 @@ class Outcome:
     prompt: str = ""        # last user message sent, for the log
     system_chars: int = 0
     raw: str = ""           # last raw reply, for the log
+    model: str = ""         # model that answered
+    notes: list[str] = field(default_factory=list)  # kept even when the call succeeds, e.g. a model fallback
 
 
 class Budget:
@@ -84,7 +87,8 @@ def _post_check(task: Task, data: dict, out: Outcome) -> None:
 def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> Outcome:
     if cfg.mode == "off":
         return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
-    cache = state_dir / "cache" / f"{task.cache_key(cfg.model)}.json"
+    model = cfg.model_for(task.schema_name)
+    cache = state_dir / "cache" / f"{task.cache_key(model)}.json"
     if cache.exists():
         saved = json.loads(cache.read_text())
         out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True)
@@ -107,16 +111,20 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         if stop:
             return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
         try:
-            reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000))
+            reply = call(cfg, prompt.system, prompt.user, max_tokens=cfg.max_output_tokens.get(task.schema_name, 4000), model=model)
         except providers.Deferred as e:
             return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)
         except providers.ProviderError as e:
+            if model != cfg.model and re.search(r"HTTP (400|404)", str(e)) and "model" in str(e).lower():
+                out.notes.append(f"{model} was refused ({str(e)[:120]}), fell back to {cfg.model}")
+                model = cfg.model
+                continue
             out.errors.append(str(e))
             break
         budget.record(task, reply)
         out.calls += 1
         out.seconds += reply.duration_s
-        out.prompt, out.system_chars, out.raw = prompt.user, len(prompt.system), reply.text
+        out.prompt, out.system_chars, out.raw, out.model = prompt.user, len(prompt.system), reply.text, reply.model
         for k, v in reply.usage.items():
             out.usage[k] = out.usage.get(k, 0) + v
         data, errors = parse_reply(task, reply.text)

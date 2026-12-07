@@ -188,8 +188,11 @@ class FakeModel:
     def __init__(self, *replies):
         self.replies, self.prompts = list(replies), []
 
-    def __call__(self, cfg, system, user, max_tokens):
+    def __call__(self, cfg, system, user, max_tokens, model=None):
         self.prompts.append(user)
+        self.models = getattr(self, "models", []) + [model]
+        if isinstance(self.replies[0], Exception):
+            raise self.replies.pop(0)
         return providers.Reply(text=self.replies.pop(0), model="m", usage={"input": 1, "output": 1, "cached": 0})
 
 
@@ -246,3 +249,15 @@ def test_prose_lint():
     bad = prose.lint("This is crucial — really; trust me \U0001F680")
     assert len(bad) == 4
     assert prose.lint("Use `a; b` in code.") == []
+
+
+def test_per_task_model_and_fallback(tmp_path):
+    cfg = AIConfig(model="big", models={"triage": "flash"})
+    assert cfg.model_for("triage") == "flash" and cfg.model_for("resolve") == "big"
+    task = Task("T6", "tri", fields={"FAMILY": "qcs6490", "BASE": "v7.3.1", "PROFILE": "-", "COMMITS_JSON": "[]"}, meta={"shas": ["aaa"]})
+    reply = {"items": [{"sha": "aaa", "decision": "skip", "hardware": "none", "kind": "other", "risk": "low", "depends_on": [],
+                        "reason": "x", "confidence": "high"}]}
+    model = FakeModel(providers.ProviderError('HTTP 400: {"error": "Unknown model flash"}'), json.dumps(reply))
+    out = harness.run(task, cfg, tmp_path, call=model)
+    assert out.status == "ok" and model.models == ["flash", "big"]
+    assert any("fell back to big" in n for n in out.notes)

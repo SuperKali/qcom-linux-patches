@@ -19,7 +19,8 @@ class AIConfig:
     api: str = "anthropic"              # anthropic (Messages API) | openai (Chat Completions)
     base_url: str = "https://api.anthropic.com"  # anthropic: root without /v1, openai: root including the version
     auth: str = "x-api-key"             # x-api-key | bearer
-    model: str = ""
+    model: str = ""                     # default model, used for any task not listed in models
+    models: dict = field(default_factory=dict)  # per-task override by schema name: triage, summary, review, resolve, diagnose
     api_key_env: str = "QLP_AI_API_KEY"  # name of the variable holding the key, never the key itself
     timeout_s: int = 600
     max_calls_per_run: int = 10
@@ -39,6 +40,9 @@ class AIConfig:
     @property
     def api_key(self) -> str:
         return os.environ.get(self.api_key_env, "")
+
+    def model_for(self, schema_name: str) -> str:
+        return self.models.get(schema_name) or self.model
 
     @property
     def provider_label(self) -> str:
