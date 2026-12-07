@@ -28,6 +28,7 @@ class Reply:
     usage: dict = field(default_factory=dict)  # normalized: input, output, cached
     duration_s: float = 0.0
     truncated: bool = False
+    reasoning: str = ""  # thinking text when the provider returns it, kept for diagnosis only
 
 
 def _post(url: str, headers: dict, body: dict, timeout: int) -> dict:
@@ -81,6 +82,7 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
         data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         truncated = data.get("stop_reason") == "max_tokens"
+        reasoning = "".join(b.get("thinking", "") for b in data.get("content", []) if b.get("type") == "thinking")
     else:
         body = {"model": model, cfg.max_tokens_field: max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
@@ -94,5 +96,7 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
         truncated = choice.get("finish_reason") == "length"
+        reasoning = (choice.get("message") or {}).get("reasoning_content") or ""
     return Reply(text=text, model=data.get("model", model), usage=_usage(cfg.api, data.get("usage") or {}),
-                 duration_s=round(time.monotonic() - start, 1), truncated=truncated)
+                 duration_s=round(time.monotonic() - start, 1), truncated=truncated,
+                 reasoning=reasoning)

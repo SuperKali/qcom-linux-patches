@@ -14,3 +14,14 @@ def armbian_repo():
         pytest.skip("set QLP_ARMBIAN to an armbian/build clone")
     from qlp.armbian import ArmbianRepo
     return ArmbianRepo(path, os.environ.get("QLP_ARMBIAN_REF", "upstream/main"))
+
+
+@pytest.fixture(autouse=True)
+def fresh_ai_counters():
+    """The run budget and the log totals are per process, tests must not share them."""
+    from qlp import ailog
+    from qlp.ai import harness
+
+    harness._RUN_CALLS = 0
+    ailog.STATS.clear()
+    yield

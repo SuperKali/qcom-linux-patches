@@ -327,7 +327,7 @@ def _review_case(monkeypatch, answer):
     applied = [(SimpleNamespace(sha=s * 40, subject=s, ai={}, reason="r"), s) for s in "abc"]
     calls = []
 
-    def fake_ask(n, key, batch, family, base, profile, built, cfg, state, effort, max_tokens):
+    def fake_ask(n, key, batch, family, base, profile, built, cfg, state, effort, max_tokens, on_cut=""):
         calls.append((n, len(batch), effort))
         return answer(n, batch, effort)
 
@@ -341,17 +341,18 @@ def _items(batch, verdict):
         {"sha": c.sha, "verdict": verdict(c), "notes": ["n"] if verdict(c) != "ok" else [], "test": "t"} for c, _, _ in batch]})
 
 
-def test_review_splits_a_batch_cut_at_the_output_limit(tmp_path, monkeypatch):
+def test_review_asks_a_runaway_patch_again_at_low(tmp_path, monkeypatch):
     def answer(n, batch, effort):
-        if n == "r1":
+        if batch[0][0].sha[0] == "b" and effort == "high":
             return harness.Outcome("needs_human", truncated=True, errors=["cut"])
         return _items(batch, lambda c: "ok")
 
     R, applied, calls = _review_case(monkeypatch, answer)
-    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max")
-    out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
-    assert calls == [("r1", 3, "high"), ("r1a", 1, "high"), ("r1b", 2, "high")]
-    assert set(out) == {s * 40 for s in "abc"}
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
+    out, summary = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [("r1", 1, "high"), ("r2", 1, "high"), ("r2l", 1, "low"), ("r3", 1, "high")]
+    assert set(out) == {s * 40 for s in "abc"} and out["b" * 40]["effort"] == "low"
+    assert summary.startswith("3 of 3 backports reviewed")
 
 
 def test_review_asks_flagged_patches_again_and_keeps_the_first_verdict_on_failure(tmp_path, monkeypatch):
@@ -363,11 +364,31 @@ def test_review_asks_flagged_patches_again_and_keeps_the_first_verdict_on_failur
         return harness.Outcome("needs_human", truncated=True, errors=["cut"])
 
     R, applied, calls = _review_case(monkeypatch, answer)
-    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max")
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
     out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
-    assert calls == [("r1", 3, "high"), ("m1", 1, "max"), ("m2", 1, "max")]
+    assert calls == [("r1", 1, "high"), ("r2", 1, "high"), ("r3", 1, "high"), ("m1", 1, "max"), ("m2", 1, "max")]
     assert out["b" * 40]["verdict"] == "ok" and out["b" * 40]["escalated"]
     assert out["c" * 40]["verdict"] == "concern" and not out["c" * 40].get("escalated")
     calls.clear()
     R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == []  # a second look without an answer is not repeated every run
+
+
+def test_pool_runs_jobs_in_parallel_and_stops_on_request():
+    import threading
+    import time
+
+    from qlp.ai import pool
+
+    seen = []
+    lock = threading.Lock()
+
+    def job(j):
+        with lock:
+            seen.append(j)
+        time.sleep(0.05)
+        return pool.STOP if j == 1 else j * 10
+
+    res = pool.run_all([0, 1, 2, 3, 4, 5], job, 2)
+    assert res[0] == 0 and res[1] == pool.STOP
+    assert len(seen) < 6  # jobs not started before the stop never run

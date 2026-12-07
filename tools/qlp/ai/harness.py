@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -31,13 +32,22 @@ class Outcome:
     model: str = ""         # model that answered
     notes: list[str] = field(default_factory=list)  # kept even when the call succeeds, e.g. a model fallback
     truncated: bool = False  # the last reply hit the output token limit
+    reasoning: str = ""      # last thinking text, for the calls file
+
+
+_LOCK = threading.Lock()
+_RUN_CALLS = 0  # calls made by this process, shared by every Budget
 
 
 class Budget:
     """Counts calls per run and per day. The daily log lives in the bot state, one JSON line per call."""
 
     def __init__(self, cfg: AIConfig, log: Path):
-        self.cfg, self.log, self.run_calls = cfg, log, 0
+        self.cfg, self.log = cfg, log
+
+    @property
+    def run_calls(self) -> int:
+        return _RUN_CALLS
 
     def today(self) -> int:
         if not self.log.exists():
@@ -53,12 +63,14 @@ class Budget:
         return None
 
     def record(self, task: Task, reply: providers.Reply) -> None:
-        self.run_calls += 1
-        self.log.parent.mkdir(parents=True, exist_ok=True)
+        global _RUN_CALLS
         entry = {"day": dt.date.today().isoformat(), "task": task.id, "type": task.type, "model": reply.model,
                  **reply.usage, "seconds": reply.duration_s}
-        with self.log.open("a") as f:
-            f.write(json.dumps(entry) + "\n")
+        with _LOCK:
+            _RUN_CALLS += 1
+            self.log.parent.mkdir(parents=True, exist_ok=True)
+            with self.log.open("a") as f:
+                f.write(json.dumps(entry) + "\n")
 
 
 def _post_check(task: Task, data: dict, out: Outcome) -> None:
@@ -153,6 +165,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         out.calls += 1
         out.seconds += reply.duration_s
         out.prompt, out.system_chars, out.raw, out.model = prompt.user, len(prompt.system), reply.text, reply.model
+        out.reasoning = getattr(reply, "reasoning", "")
         for k, v in reply.usage.items():
             out.usage[k] = out.usage.get(k, 0) + v
         data, errors = parse_reply(task, reply.text)

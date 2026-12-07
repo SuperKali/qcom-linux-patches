@@ -8,14 +8,13 @@ import subprocess
 from pathlib import Path
 
 from . import ailog, log
-from .ai import harness
+from .ai import harness, pool
 from .ai.config import AIConfig
 from .ai.tasks import Task
 from .gitops import KERNEL_GIT
 
 BATCH = 10
-ESCALATE_BATCH = 3
-ESCALATE_TOKENS = 8000  # per commit: high effort used up to 7300 output tokens per commit on the first full run
+ESCALATE_TOKENS = 16000  # one commit at high: up to 7300 output tokens per commit on the first full run, room for twice that
 MAX_DIFF_LINES = 80
 MAX_MESSAGE_LINES = 20
 TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
@@ -50,7 +49,7 @@ def _ask(n: str, key: str, batch: list, commits: list, family: str, base: str, p
         if len(items) < len(batch):
             note += f"  [yellow]{len(batch) - len(items)} unanswered[/]"
     elif res.truncated and not res.data:
-        note = f"[magenta]split {len(batch) // 2} + {len(batch) - len(batch) // 2}[/]" if len(batch) > 1 else "[red]no answer, waits[/]"
+        note = f"[magenta]split {len(batch) // 2} + {len(batch) - len(batch) // 2}[/]" if len(batch) > 1 else "[red]no answer, first verdict stays[/]"
     ailog.call(key, n, len(batch), res, note)
     if res.status == "deferred":
         log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the rest waits for the next run", title="assessment")
@@ -114,6 +113,32 @@ def _run_batches(todo: list, out: dict, family: str, base: str, profile: str, cf
             p.write_text(json.dumps(item))
 
 
+def _run_each(todo: list, out: dict, family: str, base: str, profile: str, cfg: AIConfig, state: Path, effort: str, tag: str,
+              key: str) -> None:
+    """One commit per call, cfg.parallel at once. A commit without an answer keeps its first verdict and is not asked again."""
+    ailog.call_header()
+
+    def job(j):
+        n, c = j
+        message, diff = excerpt(c.sha)
+        item = {"sha": c.sha, "subject": c.subject, "author": c.author, "message": message,
+                "files": c.paths[:30], "evidence": c.reason, "diff": diff}
+        r = _ask(n, key, [c], [item], family, base, profile, cfg, state, effort)
+        if r is None:
+            return pool.STOP
+        return r[0] if isinstance(r, list) and r else "failed"
+
+    jobs = [(f"{tag}{i + 1}", c) for i, c in enumerate(todo)]
+    for (_, c), r in zip(jobs, pool.run_all(jobs, job, cfg.parallel)):
+        if r in (None, pool.STOP):
+            continue  # deferred, asked again next run
+        answer = {**r, "escalated": True} if isinstance(r, dict) else {**out[c.sha], "escalated": True, "second_look": "no answer"}
+        out[c.sha] = answer
+        p = _cache_path(state, cfg, c.sha)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(answer))
+
+
 def _unclear(a: dict) -> bool:
     return a["decision"] == "maybe" or a["confidence"] == "low"
 
@@ -154,11 +179,11 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
     # Second pass: commits the quick pass could not settle are asked again with more reasoning.
     hard = [c for c in cands if c.sha in out and not out[c.sha].get("escalated") and _unclear(out[c.sha])]
     if hard and cfg.triage_escalate != "off":
-        ailog.heading("pass 2", f"{ailog.plural(len(hard), 'unclear commit')}, effort {cfg.triage_escalate}, {ESCALATE_BATCH} per call")
-        _run_batches(hard, out, family, base, profile, cfg, state, effort=cfg.triage_escalate, size=ESCALATE_BATCH, tag="h",
-                     key="assessment:2")
+        ailog.heading("pass 2", f"{ailog.plural(len(hard), 'unclear commit')}, effort {cfg.triage_escalate}, "
+                      f"one per call, {cfg.parallel} at once")
+        _run_each(hard, out, family, base, profile, cfg, state, cfg.triage_escalate, "h", "assessment:2")
         ailog.flush_raw("AI assessment pass 2")
-        passes.append(["2 unclear only", cfg.triage_escalate, str(ESCALATE_BATCH), "assessment:2", _counts([out[c.sha] for c in hard])])
+        passes.append(["2 unclear only", cfg.triage_escalate, "1", "assessment:2", _counts([out[c.sha] for c in hard])])
     if passes:
         rows = []
         for label, effort, size, key, result in passes:

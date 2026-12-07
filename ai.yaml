@@ -20,8 +20,9 @@ models:              # per-task override; glm-5.3-flash reasoned 2-4x longer tha
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
-max_calls_per_run: 60
-max_calls_per_day: 120
+max_calls_per_run: 100   # review and the second assessment pass send one commit per call
+max_calls_per_day: 200
+parallel: 3              # calls in flight at once for one-commit jobs
 max_prompt_kb: 60
 timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes
 context_lines: 20
@@ -42,7 +43,7 @@ effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (
   diagnose: high
   summary: low
 effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
-triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, 3 per call, 8000 tokens each
+triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, one commit per call
 review_escalate: max          # concern or block verdicts are asked again at this effort, one patch per call
 summaries: false     # the deterministic PR table is usually enough
 triage: true

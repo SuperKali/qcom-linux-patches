@@ -23,6 +23,7 @@ class AIConfig:
     models: dict = field(default_factory=dict)  # per-task override by schema name: triage, summary, review, resolve, diagnose
     api_key_env: str = "QLP_AI_API_KEY"  # name of the variable holding the key, never the key itself
     timeout_s: int = 600
+    parallel: int = 3                   # AI calls in flight at once for one-commit jobs (review, second assessment pass)
     max_calls_per_run: int = 10
     max_calls_per_day: int = 25
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human

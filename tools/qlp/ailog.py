@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,7 @@ class Stats:
 
 STATS: dict[str, Stats] = {}  # key "<step>:<pass>", for example "assessment:1"
 _raw: list[dict] = []
+_LOCK = threading.Lock()
 
 
 def calls_file() -> Path:
@@ -75,6 +77,11 @@ def call_header() -> None:
 
 def call(key: str, name: str, items: int, res, note: str = "") -> None:
     """One line for one AI call. The raw prompt and reply are kept for the collapsed group and the calls file."""
+    with _LOCK:
+        _call(key, name, items, res, note)
+
+
+def _call(key: str, name: str, items: int, res, note: str) -> None:
     s = STATS.setdefault(key, Stats())
     out = res.usage.get("output", 0)
     if res.cached:
@@ -104,11 +111,13 @@ def call(key: str, name: str, items: int, res, note: str = "") -> None:
         start = res.prompt.find("<data-")
         entry = {"step": key, "call": name, "status": result, "usage": res.usage, "seconds": round(res.seconds),
                  "model": res.model, "sent": res.prompt[start:] if start >= 0 else res.prompt, "reply": res.raw}
+        if res.truncated and getattr(res, "reasoning", ""):  # the end of a runaway reasoning shows where it got stuck
+            entry["reply"] = (res.raw or "") + "\n[reasoning, last 1500 chars]\n" + res.reasoning[-1500:]
         _raw.append(entry)
         path = calls_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as f:
-            f.write(log.redact(json.dumps({**entry, "prompt": res.prompt})) + "\n")
+            f.write(log.redact(json.dumps({**entry, "prompt": res.prompt, "reasoning": getattr(res, "reasoning", "")})) + "\n")
 
 
 def flush_raw(title: str) -> None:
