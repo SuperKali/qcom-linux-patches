@@ -75,6 +75,11 @@ def summarize_dt(nodes: list[tuple[str, list[str]]]) -> list[str]:
     return lines
 
 
+def _cut(text: str, n: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + "..."
+
+
 def curated(family: str, board: str) -> list[str]:
     path = FAMILIES_DIR / family / "boards" / f"{board}.yaml"
     if not path.exists():
@@ -86,9 +91,9 @@ def curated(family: str, board: str) -> list[str]:
         if c.get("bus"):
             bits.append(f"on {c['bus']}")
         if c.get("linux"):
-            bits.append(f"[{c['linux']}]")
+            bits.append(f"[{_cut(c['linux'], 110)}]")
         if c.get("notes"):
-            bits.append(f"({c['notes']})")
+            bits.append(f"({_cut(c['notes'], 90)})")
         lines.append(" ".join(bits))
     return lines
 

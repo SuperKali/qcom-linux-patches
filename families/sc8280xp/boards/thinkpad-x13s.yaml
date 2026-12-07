@@ -1,0 +1,134 @@
+# Lenovo ThinkPad X13s: components that matter for Linux. Every entry cites its source.
+board: thinkpad-x13s
+title: Lenovo ThinkPad X13s
+sources:
+  - https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/ThinkPad_X13s_Gen_1/ThinkPad_X13s_Gen_1_Spec.pdf
+  - https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-pmics.dtsi
+  - https://github.com/jhovold/linux/wiki/X13s
+  - https://aarch64-laptops.github.io/laptop/thinkpad-x13s
+  - https://wiki.debian.org/InstallingDebianOn/Thinkpad/X13s
+  - https://wiki.gentoo.org/wiki/ThinkPad_X13s
+  - https://fedoraproject.org/wiki/Thinkpad_X13s
+components:
+  - role: SoC
+    part: Qualcomm Snapdragon 8cx Gen 3 (SC8280XP)
+    linux: lenovo,thinkpad-x13s / qcom,sc8280xp
+    notes: needs clk_ignore_unused pd_ignore_unused arm64.nopauth; no EL2, so no virtualisation; TPM and hibernation unsupported
+    source: https://github.com/jhovold/linux/wiki/X13s
+  - role: Memory
+    part: LPDDR4x-4266 soldered, 8/16/32 GB
+    source: https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/ThinkPad_X13s_Gen_1/ThinkPad_X13s_Gen_1_Spec.pdf
+  - role: PMIC
+    part: PMK8280, 2x PMC8280, PMC8280C, PMR735A
+    bus: SPMI
+    linux: qcom,pmk8350 / pm8350 / pm8350c / pmr735a, rpmh regulators, leds-qcom-lpg
+    notes: PMC8280C LPG ch3 drives the eDP backlight PWM; PMR735A GPIO1 enables the Wi-Fi rail; PMC8280_2 GPIO1 the WWAN rail
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-pmics.dtsi
+  - role: Camera PMIC
+    part: Qualcomm PM8008
+    bus: I2C11 @0x0c
+    linux: qcom,pm8008 (drivers/mfd/qcom-pm8008.c)
+    notes: LDOs power the OV5675 camera
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: GPU
+    part: Adreno 690
+    linux: qcom,adreno-690.0 (drm/msm a6xx)
+    notes: zap shader qcom/sc8280xp/LENOVO/21BX/qcdxkmsuc8280.mbn
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: Video codec
+    part: Qualcomm Iris
+    linux: qcom,sc8280xp-iris (qcom-iris)
+    notes: enabled in mainline DTS, firmware not in linux-firmware, decode not fully working per Fedora
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: Remote processors
+    part: ADSP, CDSP, SLPI
+    linux: qcom_q6v5_pas, firmware under qcom/sc8280xp/LENOVO/21BX/
+    notes: ADSP sometimes fails to register services (sound, battery, USB-C orientation)
+    source: https://wiki.debian.org/InstallingDebianOn/Thinkpad/X13s
+  - role: Internal display
+    part: 13.3in 1920x1200 eDP panel (BOE NV133WUM-N63, NV133WUM-N61, NV133WUM-T01 touch)
+    bus: eDP from mdss0_dp3, 4 lanes
+    linux: qcom,sc8280xp-edp (drm/msm dp), phy-qcom-edp, panel-edp, pwm-backlight
+    notes: link training fails on resume, rarely
+    source: https://github.com/torvalds/linux/commit/94124ea5a741
+  - role: Touchscreen
+    part: Elan eKTH5015M
+    bus: I2C4 @0x10
+    linux: elan,ekth5015m (i2c-hid-of-elan)
+    notes: touch SKUs only
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: Touchpad
+    part: HID over I2C, two second-source variants at 0x15 and 0x2c
+    bus: I2C21
+    linux: hid-over-i2c (i2c-hid-of)
+    source: https://github.com/torvalds/linux/commit/4367d763698c
+  - role: Keyboard
+    part: HID over I2C @0x68
+    bus: I2C21
+    linux: hid-over-i2c (i2c-hid-of)
+    notes: some special keys such as mic mute do not work
+    source: https://github.com/jhovold/linux/wiki/X13s
+  - role: Battery, charger, USB-C PD
+    part: 49.5 Wh battery managed by ADSP firmware, no embedded controller node
+    bus: pmic-glink (GLINK to ADSP)
+    linux: qcom,sc8280xp-pmic-glink (qcom_battmgr, ucsi_glink, pmic_glink_altmode)
+    notes: USB-C orientation not detected at coldplug; lid is a hall sensor on gpio-keys tlmm 107
+    source: https://github.com/jhovold/linux/wiki/X13s
+  - role: USB-C ports (2x, USB 3.2 Gen 2, DP Alt Mode)
+    part: DWC3 usb_0/usb_1, QMP USB4-DP combo PHYs, Pericom PI3USB102 SBU mux per port
+    bus: usb_0, usb_1, DP from mdss0_dp0/dp1
+    linux: qcom,sc8280xp-dwc3, qcom,sc8280xp-qmp-usb43dp-phy, pericom,pi3usb102 (gpio-sbu-mux)
+    notes: no 4-lane DP Alt Mode; PHY sometimes fails to init; crash on resume if a display is unplugged during suspend
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: Fingerprint reader
+    part: match-on-chip sensor in the power button
+    bus: USB multiport controller usb_2
+    linux: qcom,sc8280xp-dwc3-mp
+    source: https://github.com/torvalds/linux/commit/eb24bd3c593f
+  - role: NVMe SSD
+    part: M.2 2242 PCIe NVMe
+    bus: PCIe2a x4
+    linux: nvme
+    source: https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/ThinkPad_X13s_Gen_1/ThinkPad_X13s_Gen_1_Spec.pdf
+  - role: Wi-Fi
+    part: Qualcomm WCN6855 (17cb:1103), Wi-Fi 6E 2x2
+    bus: PCIe4
+    linux: pci17cb,1103 (ath11k_pci), calibration variant LE_X13S, pwrseq-qcom-wcn
+    notes: MAC address not static; ASPM off since 6.15
+    source: https://github.com/jhovold/linux/wiki/X13s
+  - role: Bluetooth
+    part: Qualcomm WCN6855
+    bus: UART2
+    linux: qcom,wcn6855-bt (hci_qca)
+    notes: device address must be set by hand
+    source: https://github.com/jhovold/linux/wiki/X13s
+  - role: WWAN modem (optional)
+    part: Foxconn T99W175 (Snapdragon X55 5G)
+    bus: PCIe3a
+    linux: mhi_pci_generic, ModemManager
+    notes: needs an FCC unlock
+    source: https://wiki.debian.org/InstallingDebianOn/Thinkpad/X13s
+  - role: Camera
+    part: OmniVision OV5675 5 MP front camera
+    bus: CCI2 I2C1 @0x10, CSI-2 2 lanes on CSIPHY0
+    linux: ovti,ov5675 (ov5675.c), qcom,sc8280xp-camss
+    notes: needs libcamera; a registration race can break boot
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: Headset codec
+    part: Qualcomm WCD9385
+    bus: SoundWire swr1 (RX) and swr2 (TX) via LPASS macros
+    linux: qcom,wcd9380-codec (wcd938x), qcom,sc8280xp-sndcard (sound/soc/qcom/sc8280xp.c), q6apm
+    notes: 3 DMICs on the VA macro
+    source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+  - role: Speaker amplifiers
+    part: 2x Qualcomm WSA8830
+    bus: SoundWire swr0 via WSA macro
+    linux: wsa883x
+    notes: no active speaker protection, so volume is limited
+    source: https://github.com/jhovold/linux/wiki/X13s
+  - role: Power management
+    part: suspend and thermal
+    linux: pmk8280 vadc thermal sensors
+    notes: suspend does not reach the deepest state; USB disconnect wakes the system
+    source: https://github.com/jhovold/linux/wiki/X13s
