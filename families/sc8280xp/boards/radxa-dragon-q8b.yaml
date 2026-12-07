@@ -31,9 +31,9 @@ components:
     linux: adapter voltage on pmk8280 vadc via iio-hwmon
     source: https://dl.radxa.com/dragon/q8b/hw/radxa_dragon_q8b_schematic_v1.30.pdf
   - role: USB-C ports (2x, USB 3.2 Gen 2, DP Alt Mode)
-    part: usb_0 and usb_1 DWC3 with QMP combo PHYs, PI3USB102 SBU muxes
+    part: usb_0 and usb_1 DWC3 with QMP combo PHYs, SBU mux Runic RS2228XN per schematic (DT names PI3USB102)
     linux: qcom dwc3 dr_mode host, pmic_glink altmode, pericom,pi3usb102 (gpio-sbu-mux)
-    notes: EDL and ADB flashing through these ports
+    notes: EDL and ADB flashing through these ports; both mux parts are GPIO analog switches driven by gpio-sbu-mux
     source: https://github.com/radxa/kernel/blob/linux-7.3.6/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
   - role: USB 3.2 Type-A (2x)
     part: usb_2 multiport controller

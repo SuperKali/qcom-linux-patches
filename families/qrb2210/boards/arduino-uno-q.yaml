@@ -38,7 +38,7 @@ components:
     part: WCBN3536A module (Qualcomm WCN3980)
     bus: SoC WLAN (SNOC), BT on QUP SE3 UART
     linux: qcom,wcn3990-wifi (ath10k snoc, firmware qcm2290, variant ArduinoImola); qcom,wcn3988-bt (hci_qca)
-    notes: datasheet says SDIO but the DT uses ath10k SNOC
+    notes: integrated SoC WLAN (agatti.dtsi wifi@c800000, sdhc has no-sdio); the datasheet's SDIO line is wrong
     source: https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/qrb2210-arduino-imola.dts
   - role: USB-C, PD and DSI-to-DP bridge
     part: Analogix ANX7625
