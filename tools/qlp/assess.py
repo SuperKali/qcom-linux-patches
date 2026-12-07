@@ -13,7 +13,7 @@ from .ai.config import AIConfig
 from .ai.tasks import Task
 from .gitops import KERNEL_GIT
 
-BATCH = 10
+BATCH = 5
 MAX_DIFF_LINES = 80
 MAX_MESSAGE_LINES = 20
 TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
@@ -143,6 +143,10 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
             queue[:0] = [(f"{n}a", batch[:half], commits[:half]), (f"{n}b", batch[half:], commits[half:])]
             continue
         subjects = {c.sha: c.subject for c in batch}
+        answered = {item["sha"] for item in res}
+        missing = [i for i, c in enumerate(batch) if c.sha not in answered]
+        if missing and res and not n.endswith("r"):
+            queue.append((f"{n}r", [batch[i] for i in missing], [commits[i] for i in missing]))
         for item in res:
             show_decision(item, subjects.get(item["sha"], ""))
             out[item["sha"]] = item

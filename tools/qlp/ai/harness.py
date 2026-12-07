@@ -78,12 +78,32 @@ def _post_check(task: Task, data: dict, out: Outcome) -> None:
                 line["text"] = ""
     if task.type in ("T4", "T6", "T7"):
         expected = task.meta.get("shas")
+        if expected is None:
+            return
         key = "lines" if task.type == "T4" else "items"
-        got = [i["sha"] for i in data[key]]
-        if expected is not None and got != list(expected):
+        data[key], unknown, missing = match_shas(data[key], list(expected))
+        if unknown:
+            out.notes.append(f"ignored {len(unknown)} item(s) for commits not in the batch")
+        if missing:
+            out.notes.append(f"no answer for {len(missing)} commit(s), they are asked again")
+        if not data[key]:
             out.status = "needs_human"
-            out.errors.append("reply does not list the input commits in order, ignored")
+            out.errors.append("reply has no item for any commit in the batch")
 
+
+def match_shas(items: list[dict], expected: list[str]) -> tuple[list[dict], list[str], list[str]]:
+    """Put items in input order, accepting a unique sha prefix of 7+ chars. Returns items, unknown, missing."""
+    by_sha: dict[str, dict] = {}
+    unknown = []
+    for item in items:
+        got = str(item.get("sha", "")).strip().lower()
+        hits = [e for e in expected if len(got) >= 7 and e.startswith(got)] if got not in expected else [got]
+        if len(hits) != 1 or hits[0] in by_sha:
+            unknown.append(got)
+            continue
+        item["sha"] = hits[0]
+        by_sha[hits[0]] = item
+    return [by_sha[e] for e in expected if e in by_sha], unknown, [e for e in expected if e not in by_sha]
 
 def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> Outcome:
     if cfg.mode == "off":

@@ -1,0 +1,81 @@
+"""Measure how the provider reacts to reasoning controls: one fixed assessment batch, several request variants."""
+
+from __future__ import annotations
+
+import json
+import time
+
+from . import log
+from .ai import providers
+from .ai.config import AIConfig
+from .ai.tasks import Task, parse_reply, render
+
+SAMPLE = [
+    {"sha": "1" * 40, "subject": "drm/msm/dp: fix HPD state machine after resume", "paths": ["drivers/gpu/drm/msm/dp/dp_display.c"],
+     "evidence": "built: drivers/gpu/drm/msm/dp/dp_display.o", "message": "The HPD state is not reset on resume, so the link stays down.",
+     "diff": "-\tdp->hpd_state = ST_CONNECTED;\n+\tdp->hpd_state = ST_DISCONNECTED;"},
+    {"sha": "2" * 40, "subject": "arm64: dts: qcom: qcs6490-radxa-dragon-q6a: enable UFS gear 4", "paths": ["arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts"],
+     "evidence": "board device tree", "message": "Allow HS-G4 on boards with a capable module.",
+     "diff": "-\tlimit-gear-rate = \"rate-a\";\n+\tlimit-gear-rate = \"rate-b\";"},
+    {"sha": "3" * 40, "subject": "media: iris: add support for SM8650", "paths": ["drivers/media/platform/qcom/iris/iris_platform_sm8650.c"],
+     "evidence": "built: drivers/media/platform/qcom/iris/", "message": "Add the platform data for SM8650.",
+     "diff": "+static const struct iris_platform_data sm8650_data = {\n+\t.firmware_name = \"qcom/vpu/vpu33_p4.mbn\","},
+    {"sha": "4" * 40, "subject": "net: stmmac: fix a typo in a comment", "paths": ["drivers/net/ethernet/stmicro/stmmac/stmmac_main.c"],
+     "evidence": "not built: CONFIG_STMMAC_ETH is off", "message": "Fix a typo.", "diff": "-/* recieve */\n+/* receive */"},
+    {"sha": "5" * 40, "subject": "r8169: add RTL8111K chip version", "paths": ["drivers/net/ethernet/realtek/r8169_main.c"],
+     "evidence": "built: drivers/net/ethernet/realtek/r8169_main.o", "message": "Recognise the RTL8111K by its XID.",
+     "diff": "+\t{ 0x7cf, 0x6c0, RTL_GIGA_MAC_VER_46 },"},
+]
+PROFILE = "Radxa Dragon Q6A: RTL8111H/K 1 GbE on PCIe0 (r8169), RA620 DP-to-HDMI bridge, UFS 3.1 module, Venus/Iris VPU on SC7280."
+
+VARIANTS = [
+    ("anthropic, nothing extra", "anthropic", {}),
+    ("anthropic, reasoning_effort low", "anthropic", {"reasoning_effort": "low"}),
+    ("anthropic, output_config effort low", "anthropic", {"output_config": {"effort": "low"}}),
+    ("anthropic, thinking budget 1024", "anthropic", {"thinking": {"type": "enabled", "budget_tokens": 1024}}),
+    ("openai coding, reasoning_effort low", "openai", {"reasoning_effort": "low"}),
+    ("openai coding, reasoning_effort high", "openai", {"reasoning_effort": "high"}),
+]
+OPENAI_CODING = "https://api.z.ai/api/coding/paas/v4"
+
+
+def run(cfg: AIConfig) -> list[dict]:
+    task = Task("T6", "probe", prompt_version=cfg.prompt_version, meta={"shas": [c["sha"] for c in SAMPLE]},
+                fields={"FAMILY": "qcs6490", "BASE": "v7.3.1", "PROFILE": PROFILE, "COMMITS_JSON": json.dumps(SAMPLE, indent=1)})
+    prompt = render(task)
+    model = cfg.model_for("triage")
+    rows = []
+    for label, api, extra in VARIANTS:
+        start = time.monotonic()
+        row = {"variant": label, "status": "", "output": 0, "reasoning": "", "seconds": 0, "items": 0}
+        try:
+            if api == "anthropic":
+                auth = {"authorization": f"Bearer {cfg.api_key}"} if cfg.auth == "bearer" else {"x-api-key": cfg.api_key}
+                body = {"model": model, "max_tokens": 16000, "system": [{"type": "text", "text": prompt.system}],
+                        "messages": [{"role": "user", "content": prompt.user}], **extra}
+                data = providers._post(f"{cfg.base_url.rstrip('/')}/v1/messages",
+                                       {**auth, "anthropic-version": "2023-06-01"}, body, cfg.timeout_s)
+                text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+                usage = data.get("usage") or {}
+                row["output"] = usage.get("output_tokens", 0)
+                row["status"] = data.get("stop_reason", "")
+            else:
+                body = {"model": model, "max_tokens": 16000,
+                        "messages": [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}], **extra}
+                data = providers._post(f"{OPENAI_CODING}/chat/completions", {"authorization": f"Bearer {cfg.api_key}"}, body, cfg.timeout_s)
+                choice = (data.get("choices") or [{}])[0]
+                text = (choice.get("message") or {}).get("content") or ""
+                usage = data.get("usage") or {}
+                row["output"] = usage.get("completion_tokens", 0)
+                row["reasoning"] = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", "")
+                row["status"] = choice.get("finish_reason", "")
+            parsed, errors = parse_reply(task, text)
+            row["items"] = len(parsed["items"]) if parsed else 0
+            if errors:
+                row["status"] += f" ({errors[0][:50]})"
+        except providers.ProviderError as e:
+            row["status"] = str(e)[:90]
+        row["seconds"] = round(time.monotonic() - start)
+        log.info(f"{label}: {row['status']}, {row['output']} output tokens, {row['seconds']} s, {row['items']} items")
+        rows.append(row)
+    return rows

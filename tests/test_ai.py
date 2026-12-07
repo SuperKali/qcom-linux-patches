@@ -288,3 +288,11 @@ def test_effort_is_sent_per_task(monkeypatch):
     seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
     providers.complete(AIConfig(model="m", effort_field="output_config"), "s", "u", effort="max")
     assert seen["body"]["output_config"] == {"effort": "max"}
+
+
+def test_match_shas_reorders_and_accepts_prefixes():
+    expected = ["a" * 40, "b" * 40, "c" * 40]
+    items = [{"sha": "c" * 40}, {"sha": "aaaaaaaa"}, {"sha": "dddddddd"}, {"sha": "c" * 12}]
+    got, unknown, missing = harness.match_shas(items, expected)
+    assert [i["sha"] for i in got] == ["a" * 40, "c" * 40]
+    assert missing == ["b" * 40] and len(unknown) == 2

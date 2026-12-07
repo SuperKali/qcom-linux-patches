@@ -134,6 +134,23 @@ def cmd_labels(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ai_probe(a: argparse.Namespace) -> int:
+    from .ai.config import load_config
+    from .aiprobe import run
+
+    cfg = load_config()
+    if not cfg.api_key:
+        log.error(f"{cfg.api_key_env} is not set")
+        return 1
+    rows = run(cfg)
+    t = Report("Reasoning settings compared on the same 5-commit batch",
+               ["Variant", "Result", "Output tokens", "Reasoning", "Seconds", "Items"], right=("Output tokens", "Seconds"))
+    for r in rows:
+        t.add(r["variant"], r["status"], r["output"], r["reasoning"], r["seconds"], f"{r['items']}/5")
+    t.print()
+    return 0
+
+
 def cmd_ai(a: argparse.Namespace) -> int:
     from .ai.config import load_config
     from .ai.tasks import TASKS, system_prompt
@@ -273,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--where", default="a local machine", help="where the probe ran, for the report")
     sp.set_defaults(fn=cmd_access_check)
     sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
+    sub.add_parser("ai-probe", help="Send one fixed assessment batch with several reasoning settings and compare the cost.").set_defaults(fn=cmd_ai_probe)
 
     sp = sub.add_parser("track", help="Find vendor commits our series is missing and backport them.")
     sp.add_argument("--family", action="append", required=True, metavar="NAME")
