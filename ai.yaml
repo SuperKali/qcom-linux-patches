@@ -38,12 +38,13 @@ prompt_cache: true
 thinking: default     # GLM-5.4 and GLM-5.3-Flash refuse thinking disabled, keep the model default
 effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (max when nothing is sent)
   triage: low        # 5-commit probe: low settled 4 of 5 like max at a tenth of the tokens, the 5th came back as maybe
-  review: high       # first look at every backport, flagged ones go to review_escalate
+  review: high       # first look at every backport, block verdicts go to review_escalate
   resolve: max
   diagnose: high
   summary: low
 effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
 triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, one commit per call
-review_escalate: max          # concern or block verdicts are asked again at this effort, one patch per call
+review_escalate: max          # verdicts in review_recheck are asked again at this effort, one patch per call
+review_recheck: [block]       # a concern names what to check in code the AI cannot see, more reasoning does not change it
 summaries: false     # the deterministic PR table is usually enough
 triage: true

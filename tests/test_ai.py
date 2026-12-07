@@ -364,7 +364,7 @@ def test_review_asks_flagged_patches_again_and_keeps_the_first_verdict_on_failur
         return harness.Outcome("needs_human", truncated=True, errors=["cut"])
 
     R, applied, calls = _review_case(monkeypatch, answer)
-    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", review_recheck=["concern", "block"], parallel=1)
     out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == [("r1", 1, "high"), ("r2", 1, "high"), ("r3", 1, "high"), ("m1", 1, "max"), ("m2", 1, "max")]
     assert out["b" * 40]["verdict"] == "ok" and out["b" * 40]["escalated"]
@@ -372,6 +372,42 @@ def test_review_asks_flagged_patches_again_and_keeps_the_first_verdict_on_failur
     calls.clear()
     R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == []  # a second look without an answer is not repeated every run
+
+
+def test_review_rechecks_only_block_by_default(tmp_path, monkeypatch):
+    def answer(n, batch, effort):
+        return _items(batch, lambda c: {"a": "ok", "b": "concern", "c": "block"}[c.sha[0]])
+
+    R, applied, calls = _review_case(monkeypatch, answer)
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
+    R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls[-1] == ("m1", 1, "max") and len(calls) == 4
+
+
+def test_long_free_text_is_trimmed_instead_of_rejected():
+    from qlp.ai import schema
+    from qlp.ai.tasks import Task, parse_reply
+
+    reply = json.dumps({"summary": "s" * 900, "items": [{"sha": "a" * 40, "verdict": "concern", "notes": ["n" * 500], "test": "t"}]})
+    data, errors = parse_reply(Task("T7", "t", prompt_version="v2"), reply)
+    assert not errors and len(data["items"][0]["notes"][0]) == 240 and data["items"][0]["notes"][0].endswith("...")
+    assert schema.validate({"items": [], "summary": "x"}, schema.load("review")) == []
+
+
+def test_review_diff_keeps_the_whole_function_when_it_fits(tmp_path):
+    import subprocess as sp
+
+    from qlp import review as R
+
+    git = lambda *a: sp.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    body = "".join(f"\tx += {i};\n" for i in range(30))
+    (tmp_path / "f.c").write_text(f"int f(int x)\n{{\n{body}\treturn x;\n}}\n")
+    git("add", "."), git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    (tmp_path / "f.c").write_text(f"int f(int x)\n{{\n{body}\treturn x + 1;\n}}\n")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "b")
+    diff = R.changed_lines(tmp_path, "HEAD")
+    assert "\tx += 0;" in diff and "+\treturn x + 1;" in diff and "index " not in diff
 
 
 def test_pool_runs_jobs_in_parallel_and_stops_on_request():

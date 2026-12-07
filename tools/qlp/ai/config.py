@@ -37,6 +37,7 @@ class AIConfig:
     effort_field: str = "output_config"  # output_config (Anthropic API, also Z.ai /api/anthropic) | reasoning_effort (OpenAI style)
     triage_escalate: str = "high"       # effort for a second look at commits the first pass left unclear, or off
     review_escalate: str = "max"        # effort for a second look at patches the first review flagged, or off
+    review_recheck: list = field(default_factory=lambda: ["block"])  # verdicts that get the second look
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide
@@ -85,6 +86,8 @@ def load_config() -> AIConfig:
     bad = [e for e in efforts if e not in ("default", "none", "minimal", "low", "medium", "high", "xhigh", "max")]
     if bad:
         raise SystemExit(f"ai.yaml: unknown effort {bad[0]!r}")
+    if set(cfg.review_recheck) - {"concern", "block"}:
+        raise SystemExit("ai.yaml: review_recheck takes concern and block only")
     for attr, allowed in (("mode", ("ci", "local", "off")), ("effort_field", ("reasoning_effort", "output_config")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
         if getattr(cfg, attr) not in allowed:
             raise SystemExit(f"ai.yaml: {attr} must be one of {', '.join(allowed)}, not {getattr(cfg, attr)!r}")

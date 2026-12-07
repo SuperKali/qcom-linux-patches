@@ -165,5 +165,7 @@ def parse_reply(task: Task, text: str) -> tuple[dict | None, list[str]]:
         data = json.loads(body[start:end + 1])
     except json.JSONDecodeError as e:
         return None, [f"reply is not valid JSON: {e}"]
-    errors = schema.validate(data, schema.load(task.schema_name))
+    spec = schema.load(task.schema_name)
+    data = schema.clip(data, spec)
+    errors = schema.validate(data, spec)
     return (data if not errors else None), errors

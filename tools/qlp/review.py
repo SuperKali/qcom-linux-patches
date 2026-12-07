@@ -1,6 +1,6 @@
 """AI review of the backports that applied and built (task T7), cached by patch content.
 
-Two passes: every patch at the review effort, then the ones flagged concern or block one by one at
+Two passes: every patch at the review effort, then the verdicts in review_recheck one by one at
 review_escalate. A second look that fails keeps the first verdict.
 """
 
@@ -19,15 +19,19 @@ from .ai.tasks import Task
 MIN_TOKENS = 16000    # one patch at high, reasoning included
 SECOND_TOKENS = 24000
 FALLBACK = "low"     # effort for patches whose reply ran out of tokens, low answered 5 commits in 388 tokens in the probe
-MAX_DIFF_LINES = 150
+MAX_DIFF_LINES = 400
 STYLE = {"ok": "green", "concern": "yellow", "block": "bold red"}
 
 
 def changed_lines(work: Path, local: str) -> str:
-    diff = subprocess.run(["git", "show", "--format=", "--unified=0", local], cwd=work, capture_output=True, text=True).stdout
-    keep = [l for l in diff.splitlines() if l.startswith(("diff --git", "@@", "+", "-")) and not l.startswith(("+++", "---"))]
+    """The patch with the whole changed functions when that fits, else 3 lines of context, else changed lines only."""
+    for ctx in ("--function-context", "--unified=3", "--unified=0"):
+        diff = subprocess.run(["git", "show", "--format=", ctx, local], cwd=work, capture_output=True, text=True).stdout
+        keep = [l for l in diff.splitlines() if not l.startswith(("index ", "+++", "---", "new file", "deleted file", "similarity", "rename "))]
+        if len(keep) <= MAX_DIFF_LINES:
+            return "\n".join(keep)
     extra = len(keep) - MAX_DIFF_LINES
-    return "\n".join(keep[:MAX_DIFF_LINES]) + (f"\n... {extra} more lines" if extra > 0 else "")
+    return "\n".join(keep[:MAX_DIFF_LINES]) + f"\n... {extra} more lines"
 
 
 def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str) -> Path:
@@ -37,6 +41,10 @@ def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str) -> 
 
 def _flagged(item: dict) -> bool:
     return item["verdict"] in ("concern", "block")
+
+
+def _recheck(item: dict, cfg: AIConfig) -> bool:
+    return cfg.review_escalate != "off" and item["verdict"] in cfg.review_recheck
 
 
 def _ask(n: str, key: str, batch: list, family: str, base: str, profile: str, built: dict[str, list[str]], cfg: AIConfig,
@@ -128,7 +136,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
             out[c.sha] = json.loads(p2.read_text())
         elif p1.exists():
             out[c.sha] = json.loads(p1.read_text())
-            if second != "off" and _flagged(out[c.sha]):
+            if _recheck(out[c.sha], cfg):
                 again.append((c, diff, p2))
         else:
             todo.append((c, diff, p1))
@@ -143,9 +151,9 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         _run(todo, out, missed, ctx, first, "r", "review:1", MIN_TOKENS, fallback=FALLBACK)
         ailog.flush_raw("AI review pass 1")
         again += [(c, diff, _cache(state, cfg, second, c.subject, diff)) for c, diff, _ in todo
-                  if second != "off" and c.sha in out and _flagged(out[c.sha])]
+                  if c.sha in out and _recheck(out[c.sha], cfg)]
     if again:
-        ailog.heading("pass 2", f"{ailog.plural(len(again), 'flagged patch')}, effort {second}, one per call, {cfg.parallel} at once")
+        ailog.heading("pass 2", f"{ailog.plural(len(again), 'patch')} with {' or '.join(cfg.review_recheck)}, effort {second}, one per call, {cfg.parallel} at once")
         kept: set[str] = set()
         later = _run(again, out, kept, ctx, second, "m", "review:2", SECOND_TOKENS, escalated=True)
         ailog.flush_raw("AI review pass 2")

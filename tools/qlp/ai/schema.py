@@ -13,6 +13,19 @@ def load(name: str) -> dict:
     return json.loads((SCHEMAS / f"{name}.json").read_text())
 
 
+def clip(value, schema: dict):
+    """Trim free text marked "clip" to its maxLength, so a long note does not cost a whole reply."""
+    t = schema.get("type")
+    if t == "string" and isinstance(value, str) and schema.get("clip") and len(value) > schema.get("maxLength", len(value)):
+        return value[:schema["maxLength"] - 3].rstrip() + "..."
+    if t == "array" and isinstance(value, list):
+        return [clip(v, schema.get("items", {})) for v in value]
+    if t == "object" and isinstance(value, dict):
+        props = schema.get("properties", {})
+        return {k: clip(v, props[k]) if k in props else v for k, v in value.items()}
+    return value
+
+
 def validate(value, schema: dict, path: str = "$") -> list[str]:
     """Return a list of errors, empty when value matches schema."""
     errors: list[str] = []

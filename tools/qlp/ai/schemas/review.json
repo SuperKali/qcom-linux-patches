@@ -36,19 +36,22 @@
             "maxItems": 3,
             "items": {
               "type": "string",
-              "maxLength": 240
+              "maxLength": 240,
+              "clip": true
             }
           },
           "test": {
             "type": "string",
-            "maxLength": 160
+            "maxLength": 160,
+            "clip": true
           }
         }
       }
     },
     "summary": {
       "type": "string",
-      "maxLength": 600
+      "maxLength": 600,
+      "clip": true
     }
   }
 }
