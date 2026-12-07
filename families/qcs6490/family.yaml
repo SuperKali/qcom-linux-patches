@@ -20,13 +20,30 @@ targets:
         kind: vendor-branch
         repo: https://github.com/radxa/kernel.git
         branch_pattern: '^linux-7\.3\.\d+$'
+        # Commits touching these are taken without triage. Everything else goes
+        # through the compatible-string match and, if still unclear, the AI triage.
         paths:
           - arch/arm64/boot/dts/qcom/qcs6490*
+          - arch/arm64/boot/dts/qcom/qcm6490*
           - arch/arm64/boot/dts/qcom/kodiak*
+          - arch/arm64/boot/dts/qcom/pm7325*
+          - arch/arm64/boot/dts/qcom/pmk8350*
           - drivers/gpu/drm/msm/
+          - drivers/gpu/drm/panel/
           - drivers/media/platform/qcom/
           - drivers/net/wireless/ath/ath11k/
           - drivers/soc/qcom/
+          - drivers/clk/qcom/
+          - drivers/firmware/qcom/
+          - drivers/interconnect/qcom/
+          - drivers/phy/qualcomm/
+          - drivers/pinctrl/qcom/
+          - drivers/remoteproc/qcom*
+          - drivers/spi/spi-geni-qcom.c
+          - drivers/i2c/busses/i2c-qcom*
+          - drivers/tty/serial/qcom_geni*
+          - drivers/ufs/host/ufs-qcom*
+          - drivers/pci/controller/dwc/pcie-qcom*
           - sound/soc/qcom/
 
       - id: radxa-overlays
