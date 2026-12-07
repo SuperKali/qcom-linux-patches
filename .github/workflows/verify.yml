@@ -14,12 +14,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    outputs:
+      apply: ${{ steps.plan.outputs.apply }}
+      has_apply: ${{ steps.plan.outputs.has_apply }}
+      tests: ${{ steps.plan.outputs.tests }}
+      lint: ${{ steps.plan.outputs.lint }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Decide what to run
+        id: plan
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: ./qlp changes --base "$BASE" --head "$GITHUB_SHA"
+
   tests:
     name: Tests and round trip
+    needs: changes
+    if: needs.changes.outputs.tests == 'true' || needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,11 +68,13 @@ jobs:
         run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
 
       - name: Fetch armbian/build
+        if: needs.changes.outputs.tests == 'true'
         run: |
           git clone --quiet --filter=blob:none --no-checkout https://github.com/armbian/build.git ../armbian-build
           git -C ../armbian-build remote rename origin upstream
 
       - name: Run unit tests
+        if: needs.changes.outputs.tests == 'true'
         env:
           QLP_ARMBIAN: ../armbian-build
           QLP_ARMBIAN_REF: upstream/main
@@ -47,17 +83,20 @@ jobs:
           python -m pytest -q --color=yes tests 2>&1 | tee -a "$QLP_LOG_FILE"
 
       - name: Compare with armbian/build
+        if: needs.changes.outputs.tests == 'true'
         run: |
           ./qlp check --armbian ../armbian-build --ref upstream/main \
-            || echo "::warning title=Out of sync::The families differ from armbian/build main and need a reconcile."
+            || echo "::notice title=Not in armbian/build yet::These families differ from armbian/build main until they are exported there."
 
       - name: Check the README table
+        if: needs.changes.outputs.tests == 'true'
         run: |
           ./qlp docs
           git diff --exit-code README.md \
             || { echo "::error title=README out of date::Run ./qlp docs and commit the result."; exit 1; }
 
       - name: Lint published text
+        if: needs.changes.outputs.lint == 'true'
         run: ./qlp lint-prose README.md tools/qlp/ai/prompts/*.md
 
       - name: Upload the full log
@@ -67,20 +106,18 @@ jobs:
 
   apply:
     name: Apply ${{ matrix.family }}/${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.has_apply == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { family: qcs6490, target: edge }
-          - { family: qcs6490, target: vendor }
-          - { family: sc8280xp, target: edge }
-          - { family: sc8280xp, target: vendor }
-          - { family: sm8750, target: edge }
-          - { family: qrb2210, target: edge }
+        include: ${{ fromJSON(needs.changes.outputs.apply) }}
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -101,3 +138,19 @@ jobs:
         if: always()
         continue-on-error: true
         run: ./qlp paste "$QLP_LOG_FILE" --title "apply ${{ matrix.family }}/${{ matrix.target }}"
+
+  result:
+    name: Result
+    needs: [changes, tests, apply]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the job results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$RESULTS" | jq -e 'to_entries | any(.value.result == "failure" or .value.result == "cancelled")' >/dev/null; then
+            echo "::error title=Verify failed::At least one job failed, see above."
+            exit 1
+          fi
