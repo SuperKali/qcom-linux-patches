@@ -317,3 +317,25 @@ def test_assess_asks_unclear_commits_again_at_higher_effort(tmp_path, monkeypatc
     out = A.assess(cands, "qcs6490", "v7.3.1", "-", AIConfig(mode="ci", model="m", effort={"triage": "low"}), tmp_path)
     assert efforts == [(None, ["a", "b"]), ("high", ["b"])]
     assert out["b" * 40]["decision"] == "take" and out["b" * 40]["escalated"]
+
+
+def test_review_splits_a_batch_cut_at_the_output_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from qlp import review as R
+
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    applied = [(SimpleNamespace(sha=s * 40, subject=s, ai={}, reason="r"), s) for s in "abc"]
+    sizes = []
+
+    def fake_ask(n, batch, family, base, profile, built, cfg, state):
+        sizes.append((n, len(batch)))
+        if len(batch) > 1 and n == "1":
+            return harness.Outcome("needs_human", truncated=True, errors=["cut"])
+        items = [{"sha": c.sha, "verdict": "ok", "notes": [], "test": "t"} for c, _, _ in batch]
+        return harness.Outcome("ok", data={"summary": "s", "items": items})
+
+    monkeypatch.setattr(R, "_ask", fake_ask)
+    monkeypatch.setattr(R, "changed_lines", lambda work, local: f"+{local}")
+    out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, AIConfig(mode="ci", model="m"), tmp_path)
+    assert sizes == [("1", 3), ("1a", 1), ("1b", 2)]
+    assert set(out) == {s * 40 for s in "abc"}
