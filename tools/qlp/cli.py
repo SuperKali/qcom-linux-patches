@@ -9,6 +9,7 @@ from pathlib import Path
 from .armbian import ArmbianRepo
 from .importer import export_family, import_family, load_lock, roundtrip_diff
 from .layout import all_families
+from . import log
 from .report import Report, console
 
 APPLY_NOTE = "Only the family series is applied. Armbian also applies extra driver patches first."
@@ -74,9 +75,18 @@ def cmd_apply_check(a: argparse.Namespace) -> int:
         for target, info in load_lock(fam)["targets"].items():
             if a.target and target not in a.target:
                 continue
-            with console.status(f"{fam}/{target}: fetching {info['KERNELBRANCH']}"):
+            with log.group(f"Apply {fam}/{target} on {info['KERNELBRANCH']}"):
+                log.info(f"fetching {info['KERNELBRANCH']} from {info.get('KERNELSOURCE') or 'gregkh/linux'}")
                 sha = fetch_base(info.get("KERNELSOURCE"), info["KERNELBRANCH"])
+                log.info(f"base {sha[:12]}, applying the series")
                 res = apply_series(fam, target, worktree(f"{fam}-{target}", sha))
+                for name in res.failed:
+                    log.error(f"{name} does not apply on {sha[:12]}", title=f"{fam}/{target}",
+                              file=f"families/{fam}/targets/{target}/archive/{name}")
+                for name, tags in res.problems.items():
+                    if name not in res.failed:
+                        log.info(f"{name}: {', '.join(tags)}")
+                log.ok(f"{res.applied}/{res.total} applied") if not res.failed else log.warn(f"{len(res.failed)} failed")
             fuzz = sum(1 for t in res.problems.values() if "needs_rebase" in t)
             r.add(f"{fam}/{target}", info["KERNELBRANCH"].partition(":")[2], sha[:12], res.total, res.applied,
                   fuzz, len(res.failed), "fail" if res.failed else ("warn" if fuzz else "ok"))
@@ -143,6 +153,38 @@ def cmd_ai(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_access_check(a: argparse.Namespace) -> int:
+    from .access import markdown, run_all
+
+    with log.group("Probe upstream channels"):
+        probes = run_all()
+        for p in probes:
+            line = f"{p.area:<8} {p.channel:<28} {p.result:<9} {p.detail}"
+            log.ok(line) if p.result in ("ok", "skipped") else log.warn(line, title=f"access: {p.channel}")
+    r = Report("Access to upstream sources", ["Area", "Channel", "Method", "Result", "Detail", "Seconds"], right=("Seconds",))
+    for p in probes:
+        r.add(p.area, p.channel, p.method, p.result, p.detail, p.seconds)
+    r.print()
+    if a.out:
+        Path(a.out).write_text(markdown(probes, a.where))
+        console.print(f"wrote {a.out}")
+    return 0
+
+
+def cmd_paste(a: argparse.Namespace) -> int:
+    import os
+
+    url = log.paste(a.file)
+    console.print(f"[bold]Full log:[/] {url}")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write(f"\n**Full log{(' (' + a.title + ')') if a.title else ''}:** {url}\n")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"url={url}\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="qlp", description="Keep the Qualcomm patch sets in sync with armbian/build.")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
@@ -171,10 +213,26 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--repo", metavar="OWNER/NAME", help="create or update the labels on this repo")
     sp.add_argument("--dry-run", action="store_true", help="list what would be synced")
     sp.set_defaults(fn=cmd_labels)
+    sp = sub.add_parser("access-check", help="Probe the git, lore and API channels the tracker reads from.")
+    sp.add_argument("--out", metavar="FILE", help="also write the result as markdown")
+    sp.add_argument("--where", default="a local machine", help="where the probe ran, for the report")
+    sp.set_defaults(fn=cmd_access_check)
     sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
 
+    sp = sub.add_parser("paste", help="Upload a log file to the paste server, colors kept and secrets redacted.")
+    sp.add_argument("file", metavar="FILE")
+    sp.add_argument("--title", help="label for the job summary link")
+    sp.set_defaults(fn=cmd_paste)
+
     a = p.parse_args(argv)
-    return a.fn(a)
+    if a.cmd not in ("paste", "lint-prose"):
+        log.header(" ".join(sys.argv[1:]) if argv is None else " ".join(argv))
+    try:
+        return a.fn(a)
+    except Exception:
+        console.print_exception(max_frames=8)
+        log.error(f"qlp {a.cmd} crashed, see the traceback above", title=f"qlp {a.cmd}")
+        return 2
 
 
 if __name__ == "__main__":

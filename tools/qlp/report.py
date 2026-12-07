@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import os
-import sys
 
-from rich.console import Console
 from rich.table import Table
 
-# CI logs and pipes are not a TTY: rich would fall back to 80 columns and truncate cells.
-console = Console(highlight=False, width=None if sys.stdout.isatty() else 160)
+from .log import console
 
-STATUS_STYLE = {"ok": "green", "identical": "green", "fail": "bold red", "differs": "bold red", "warn": "yellow"}
+STATUS_STYLE = {"ok": "green", "identical": "green", "fail": "bold red", "differs": "bold red", "warn": "yellow",
+                "challenge": "bold red", "blocked": "bold red", "error": "red", "skipped": "dim"}
 
 
 class Report:
