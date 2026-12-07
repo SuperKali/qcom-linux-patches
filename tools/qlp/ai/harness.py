@@ -110,7 +110,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
     model = cfg.model_for(task.schema_name)
     thinking = cfg.thinking_for(task.schema_name)
-    effort = cfg.effort_for(task.schema_name)
+    effort = task.meta.get("effort") or cfg.effort_for(task.schema_name)
     cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking + ':' + effort)}.json"
     if cache.exists():
         saved = json.loads(cache.read_text())

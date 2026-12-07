@@ -20,8 +20,8 @@ models:              # per-task override; glm-5.3-flash reasoned 2-4x longer tha
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
-max_calls_per_run: 40
-max_calls_per_day: 80
+max_calls_per_run: 60
+max_calls_per_day: 120
 max_prompt_kb: 60
 context_lines: 20
 context_lines_retry: 80
@@ -34,12 +34,13 @@ max_output_tokens:  # includes the reasoning tokens
 
 prompt_cache: true
 thinking: default     # GLM-5.4 and GLM-5.3-Flash refuse thinking disabled, keep the model default
-effort:               # reasoning effort per task, GLM-5.4 accepts low, high, max (max when nothing is sent)
-  triage: high
+effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (max when nothing is sent)
+  triage: low        # 5-commit probe: low settled 4 of 5 like max at a tenth of the tokens, the 5th came back as maybe
   review: max
   resolve: max
   diagnose: high
   summary: low
-effort_field: reasoning_effort
+effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
+triage_escalate: high         # maybe or low-confidence answers are asked again at this effort
 summaries: false     # the deterministic PR table is usually enough
 triage: true

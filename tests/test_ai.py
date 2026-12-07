@@ -280,7 +280,7 @@ def test_per_task_model_and_fallback(tmp_path):
 
 def test_effort_is_sent_per_task(monkeypatch):
     monkeypatch.setenv("QLP_AI_API_KEY", "k")
-    cfg = AIConfig(model="m", effort={"triage": "high"})
+    cfg = AIConfig(model="m", effort={"triage": "high"}, effort_field="reasoning_effort")
     assert cfg.effort_for("triage") == "high" and cfg.effort_for("review") == "default"
     seen = capture(monkeypatch, {"content": [{"type": "text", "text": "{}"}], "usage": {}})
     providers.complete(cfg, "s", "u", effort="high")
@@ -296,3 +296,24 @@ def test_match_shas_reorders_and_accepts_prefixes():
     got, unknown, missing = harness.match_shas(items, expected)
     assert [i["sha"] for i in got] == ["a" * 40, "c" * 40]
     assert missing == ["b" * 40] and len(unknown) == 2
+
+
+def test_assess_asks_unclear_commits_again_at_higher_effort(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from qlp import assess as A
+
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    cands = [SimpleNamespace(sha=s * 40, subject=s, author="x", paths=["a.c"], reason="r") for s in "ab"]
+    efforts = []
+
+    def fake_ask(n, batch, commits, family, base, profile, cfg, state, effort=None):
+        efforts.append((effort, [c.sha[0] for c in batch]))
+        unclear = effort is None
+        return [{"sha": c.sha, "decision": "maybe" if unclear and c.sha[0] == "b" else "take", "hardware": "", "kind": "fix",
+                 "risk": "low", "depends_on": [], "reason": "x", "confidence": "high"} for c in batch]
+
+    monkeypatch.setattr(A, "_ask", fake_ask)
+    monkeypatch.setattr(A, "excerpt", lambda sha: ("m", "d"))
+    out = A.assess(cands, "qcs6490", "v7.3.1", "-", AIConfig(mode="ci", model="m", effort={"triage": "low"}), tmp_path)
+    assert efforts == [(None, ["a", "b"]), ("high", ["b"])]
+    assert out["b" * 40]["decision"] == "take" and out["b" * 40]["escalated"]

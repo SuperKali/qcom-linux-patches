@@ -33,7 +33,8 @@ class AIConfig:
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
     thinking: object = "default"        # default | disabled | enabled, or a dict per schema name like models
     effort: object = "default"          # reasoning effort per task (low, high, max on GLM-5.4); default sends nothing
-    effort_field: str = "reasoning_effort"  # reasoning_effort (top level, Z.ai and OpenAI) | output_config (Anthropic)
+    effort_field: str = "output_config"  # output_config (Anthropic API, also Z.ai /api/anthropic) | reasoning_effort (OpenAI style)
+    triage_escalate: str = "high"       # effort for a second look at commits the first pass left unclear, or off
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide

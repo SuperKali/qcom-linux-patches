@@ -86,7 +86,8 @@ The key is read from the variable named in `api_key_env` and is never written to
 - The rules, the conflict format and the schema form a fixed prefix of about 1,500 tokens that providers can cache. The data comes after it.
 - The upstream patch is trimmed to the conflicted files, without diffstat or index lines.
 - Answers are cached by input, so a rolling PR does not ask the same question twice.
-- Each task picks its own model and reasoning effort in `ai.yaml`. Assessment runs at `high`, review and conflict resolution at `max`. The output limit counts the reasoning too.
+- Each task picks its own model and reasoning effort in `ai.yaml`. Assessment runs at `low`, and only the commits it leaves unclear are asked again at `high`. Review and conflict resolution run at `max`. The output limit counts the reasoning too.
+- `./qlp ai-probe` (or the AI probe workflow) sends one fixed batch with several settings and prints tokens, time and decisions, so a change of provider or model can be measured before it is trusted.
 - Each task type has its own output limit, and runs stop at `max_calls_per_run` and `max_calls_per_day`. When a provider rate-limits, the task waits for the next run.
 
 `./qlp ai` prints the current settings and the size of each prompt.
