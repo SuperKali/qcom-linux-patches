@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Second review of the bot pull requests. The maintainer checks every finding before acting on it.
+language: en-US
+reviews:
+  profile: chill
+  high_level_summary: false
+  poem: false
+  sequence_diagrams: false
+  changed_files_summary: false
+  review_status: true
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!.cache/**"
+  path_instructions:
+    - path: "families/**/archive/**/*.patch"
+      instructions: |
+        Linux kernel patches backported from vendor trees (Radxa, Arduino, ROCKNIX) or mainline into the series
+        Armbian applies with GNU patch on a stable kernel. Review the change itself as a kernel maintainer would:
+        locking, error paths, IRQ and power handling, missing prerequisites on an older base, device tree labels
+        and phandles that must exist in this board's tree, and whether a mainline equivalent already exists.
+        The From, Date, Signed-off-by and "cherry picked from commit" lines, the diffstat and the zeroed index
+        lines are generated on purpose. Do not comment on checkpatch style or formatting of upstream code, and do
+        not suggest refactors: a backport keeps the upstream code as it is.
+    - path: "families/**/*.dtso"
+      instructions: |
+        Device tree overlays applied with fdtoverlay on the board's dtb. Check that every label the overlay
+        references exists in the base tree, and that pinctrl, regulators and GPIO polarity match the hardware.
+    - path: "families/**/*.yaml"
+      instructions: |
+        Lock files and family configuration written by the bot. Flag only values that look inconsistent.
+    - path: "decisions/*.yaml"
+      instructions: |
+        Maintainer decisions recorded from pull request comments. Do not review the wording of the reasons.
+    - path: "tools/**/*.py"
+      instructions: |
+        The qlp bot. Look for bugs, unsafe handling of upstream text (it is untrusted input), and secrets in logs.
+chat:
+  auto_reply: true
+  art: false
