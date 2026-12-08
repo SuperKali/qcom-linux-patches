@@ -49,9 +49,13 @@ class Task:
     def schema_name(self) -> str:
         return TASKS[self.type][1]
 
-    def cache_key(self, model: str) -> str:
+    def cache_key(self, model: str, tools: bool = False) -> str:
+        """Same key only for the same inputs, prompts, schema and lookup mode. meta["key_fields"] replaces the
+        fields in the key when a field holds something that changes without changing the question (a URL)."""
         h = hashlib.sha256()
-        for part in (self.type, model, self.prompt_version, json.dumps(self.fields, sort_keys=True), json.dumps(self.files, sort_keys=True)):
+        fields = self.meta.get("key_fields", self.fields)
+        for part in (self.type, model, self.prompt_version, prompt_hash(self.type, self.prompt_version), "tools" if tools else "",
+                     json.dumps(fields, sort_keys=True), json.dumps(self.files, sort_keys=True)):
             h.update(part.encode())
             h.update(b"\0")
         return h.hexdigest()
@@ -70,6 +74,16 @@ class Prompt:
 
 def _read(name: str, version: str) -> str:
     return (PROMPTS / f"{name}.{version}.md").read_text()
+
+
+def prompt_hash(task_type: str, version: str = "v2") -> str:
+    """Hash of everything static the model sees for a task: system prompt, task template and schema."""
+    stem, schema_name = TASKS[task_type]
+    h = hashlib.sha256()
+    for part in (system_prompt(task_type, version), _read(stem, version), json.dumps(schema.load(schema_name), sort_keys=True)):
+        h.update(part.encode())
+        h.update(b"\0")
+    return h.hexdigest()[:16]
 
 
 def excerpts(files: dict[str, str], context: int, nonce: str) -> str:
@@ -153,18 +167,33 @@ def render(task: Task) -> Prompt:
     return Prompt(system=system_prompt(task.type, task.prompt_version), user=user, nonce=nonce)
 
 
+HEX = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
 def _clean_shas(value):
-    """Keep only the hex id when the model decorates a sha, for example "abc123def456 (subject)"."""
+    """Keep only the hex id when the model decorates a sha, for example "abc123def456 (subject)".
+    depends_on keeps only entries holding a sha of 7+ hex chars: an empty prefix would match every commit."""
     if isinstance(value, list):
         return [_clean_shas(v) for v in value]
     if isinstance(value, dict):
         out = {k: _clean_shas(v) for k, v in value.items()}
         if isinstance(out.get("sha"), str) and len(out["sha"]) > 40:
-            m = re.search(r"\b[0-9a-f]{7,40}\b", out["sha"].lower())
+            m = HEX.search(out["sha"].lower())
             if m:
                 out["sha"] = m.group(0)
+        if isinstance(out.get("depends_on"), list):
+            out["depends_on"] = clean_depends(out["depends_on"])
         return out
     return value
+
+
+def clean_depends(items: list) -> list[str]:
+    out = []
+    for d in items:
+        m = HEX.search(str(d).strip().lower()) if isinstance(d, str) else None
+        if m and m.group(0) not in out:
+            out.append(m.group(0))
+    return out
 
 
 def parse_reply(task: Task, text: str) -> tuple[dict | None, list[str]]:

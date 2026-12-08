@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import random
 import time
@@ -32,9 +33,15 @@ class Reply:
     reasoning: str = ""  # thinking text when the provider returns it, kept for diagnosis only
     calls: int = 1       # provider calls behind this reply, more than one when the model used tools
     tool_log: list = field(default_factory=list)
+    messages: list = field(default_factory=list)  # whole conversation of a tool loop, for one more turn
 
 
 RETRY_WAITS = (15, 30, 60, 120, 240)  # seconds, about 8 minutes in all before the task waits for the next run
+MAX_WAIT = 300           # cap on one retry sleep, Retry-After included
+MAX_CALL_SECONDS = 1200  # one call, retries and sleeps included, never takes longer than this
+MIN_ATTEMPT = 60         # an attempt with less time left than this is not started
+STARTED = time.time()
+TRANSIENT = (OSError, http.client.HTTPException, json.JSONDecodeError)  # OSError covers URLError, timeouts and resets
 QUOTA_WORDS = ("quota", "usage limit", "insufficient", "balance", "1308", "1113")
 
 
@@ -44,13 +51,23 @@ def _quota(detail: str) -> bool:
     return any(w in low for w in QUOTA_WORDS)
 
 
-def _post(url: str, headers: dict, body: dict, timeout: int, sleep=time.sleep) -> dict:
-    """POST with retries: rate limits (Z.ai 1302), overloads and network errors wait and try again."""
+def run_deadline(cfg: AIConfig) -> float | None:
+    """Epoch time after which no retry sleep starts, from run_hours."""
+    return STARTED + cfg.run_hours * 3600 if cfg.run_hours else None
+
+
+def _post(url: str, headers: dict, body: dict, timeout: int, sleep=time.sleep, deadline: float | None = None) -> dict:
+    """POST with retries: rate limits (Z.ai 1302), overloads and network errors wait and try again.
+    deadline: epoch time of the end of the run, a retry sleep that would cross it defers instead."""
     data = json.dumps(body).encode()
+    end = time.monotonic() + MAX_CALL_SECONDS
     for attempt in range(len(RETRY_WAITS) + 1):
+        left = end - time.monotonic()
+        if left < MIN_ATTEMPT:
+            raise Deferred(f"call took over {MAX_CALL_SECONDS} s with retries")
         req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=min(timeout, left)) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
@@ -61,11 +78,17 @@ def _post(url: str, headers: dict, body: dict, timeout: int, sleep=time.sleep) -
                 raise ProviderError(f"HTTP {e.code}: {detail}") from None
             after = e.headers.get("retry-after", "") if e.headers else ""
             wait = int(after) if after.isdigit() else RETRY_WAITS[attempt]
-        except (urllib.error.URLError, TimeoutError) as e:
+        except TRANSIENT as e:  # dropped connections, short reads and non-JSON bodies are network trouble
             if attempt == len(RETRY_WAITS):
-                raise Deferred(f"network: {e}") from None
+                raise Deferred(f"network: {type(e).__name__}: {str(e)[:200]}") from None
             wait = RETRY_WAITS[attempt]
-        sleep(min(wait, 300) + random.uniform(0, wait / 4))
+        wait = min(wait, MAX_WAIT)
+        pause = wait + random.uniform(0, wait / 4)
+        if deadline and time.time() + pause > deadline:
+            raise Deferred("run time is up, the retry waits for the next run")
+        if time.monotonic() + pause + MIN_ATTEMPT > end:
+            raise Deferred(f"call would take over {MAX_CALL_SECONDS} s with retries")
+        sleep(pause)
     raise Deferred("retries exhausted")
 
 
@@ -102,7 +125,8 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
                 body["output_config"] = {"effort": effort}
             else:
                 body["reasoning_effort"] = effort
-        data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s)
+        data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s,
+                     deadline=run_deadline(cfg))
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         truncated = data.get("stop_reason") == "max_tokens"
         reasoning = "".join(b.get("thinking", "") for b in data.get("content", []) if b.get("type") == "thinking")
@@ -115,7 +139,8 @@ def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, mo
             body["thinking"] = {"type": thinking}
         if effort and effort != "default":
             body["reasoning_effort"] = effort
-        data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s)
+        data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s,
+                     deadline=run_deadline(cfg))
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
         truncated = choice.get("finish_reason") == "length"

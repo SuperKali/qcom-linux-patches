@@ -6,9 +6,12 @@ import json
 import time
 
 from . import log
-from .ai import providers
+from .ai import harness, providers
 from .ai.config import AIConfig
 from .ai.tasks import Task, parse_reply, render
+from .layout import REPO_ROOT
+
+STATE = REPO_ROOT / ".cache" / "ai"  # same state as the tracker, so probe calls count in the shared window
 
 SAMPLE = [
     {"sha": "1" * 40, "subject": "drm/msm/dp: fix HPD state machine after resume", "paths": ["drivers/gpu/drm/msm/dp/dp_display.c"],
@@ -36,15 +39,34 @@ VARIANTS = [
 OPENAI_CODING = "https://api.z.ai/api/coding/paas/v4"
 
 
+def _budget(cfg: AIConfig) -> harness.Budget:
+    return harness.Budget(cfg, harness.usage_log(STATE, "probe"))
+
+
+def _metered(cfg: AIConfig, budget: harness.Budget, task_id: str, fn):
+    """Run one agent call with the budget, recording every turn it sent even when it raises."""
+    meter: dict = {"calls": 0, "usage": {}}
+    try:
+        return fn(meter)
+    finally:
+        budget.record_calls(task_id, "probe", cfg.model_for("review"), meter["calls"], meter["usage"])
+
+
 def run(cfg: AIConfig) -> list[dict]:
     task = Task("T6", "probe", prompt_version=cfg.prompt_version, meta={"shas": [c["sha"] for c in SAMPLE]},
                 fields={"FAMILY": "qcs6490", "BASE": "v7.3.1", "PROFILE": PROFILE, "COMMITS_JSON": json.dumps(SAMPLE, indent=1)})
     prompt = render(task)
     model = cfg.model_for("triage")
+    budget = _budget(cfg)
     rows = []
     for label, api, extra in VARIANTS:
         start = time.monotonic()
         row = {"variant": label, "status": "", "output": 0, "reasoning": "", "seconds": 0, "items": 0}
+        stop = budget.allow()
+        if stop:
+            row["status"] = f"deferred: {stop}"
+            rows.append(row)
+            continue
         try:
             if api == "anthropic":
                 auth = {"authorization": f"Bearer {cfg.api_key}"} if cfg.auth == "bearer" else {"x-api-key": cfg.api_key}
@@ -52,6 +74,7 @@ def run(cfg: AIConfig) -> list[dict]:
                         "messages": [{"role": "user", "content": prompt.user}], **extra}
                 data = providers._post(f"{cfg.base_url.rstrip('/')}/v1/messages",
                                        {**auth, "anthropic-version": "2023-06-01"}, body, cfg.timeout_s)
+                budget.record_calls("probe-effort", "probe", model, 1, providers._usage("anthropic", data.get("usage") or {}))
                 text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
                 usage = data.get("usage") or {}
                 row["output"] = usage.get("output_tokens", 0)
@@ -60,6 +83,7 @@ def run(cfg: AIConfig) -> list[dict]:
                 body = {"model": model, "max_tokens": 16000,
                         "messages": [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}], **extra}
                 data = providers._post(f"{OPENAI_CODING}/chat/completions", {"authorization": f"Bearer {cfg.api_key}"}, body, cfg.timeout_s)
+                budget.record_calls("probe-effort", "probe", model, 1, providers._usage("openai", data.get("usage") or {}))
                 choice = (data.get("choices") or [{}])[0]
                 text = (choice.get("message") or {}).get("content") or ""
                 usage = data.get("usage") or {}
@@ -91,8 +115,10 @@ def run_tools(cfg: AIConfig, work) -> dict:
     start = time.monotonic()
     row = {"status": "", "turns": 0, "output": 0, "seconds": 0, "lookups": [], "answer": ""}
     try:
-        reply = agent.complete(cfg, system, prompt, tools=box, max_turns=6, allow=lambda n: None, max_tokens=8000,
-                               model=cfg.model_for("review"), effort="high")
+        budget = _budget(cfg)
+        reply = _metered(cfg, budget, "probe-tools", lambda meter: agent.complete(
+            cfg, system, prompt, tools=box, max_turns=6, allow=budget.allow, max_tokens=8000, model=cfg.model_for("review"),
+            effort="high", meter=meter))
         row.update(status="cut at limit" if reply.truncated else "ok", turns=reply.calls, output=reply.usage.get("output", 0),
                    lookups=reply.tool_log, answer=reply.text.strip()[:300])
     except providers.ProviderError as e:
@@ -125,8 +151,10 @@ def run_mcp(cfg: AIConfig, work) -> int:
               "and name two patches that touch the display. Use web_search, then web_read if needed.")
     start = time.monotonic()
     try:
-        reply = agent.complete(cfg, system, prompt, tools=box, max_turns=6, allow=lambda n: None, max_tokens=8000,
-                               model=cfg.model_for("review"), effort="high")
+        budget = _budget(cfg)
+        reply = _metered(cfg, budget, "probe-mcp", lambda meter: agent.complete(
+            cfg, system, prompt, tools=box, max_turns=6, allow=budget.allow, max_tokens=8000, model=cfg.model_for("review"),
+            effort="high", meter=meter))
         log.info(f"agent: {reply.calls} turns, {reply.usage.get('output', 0)} output tokens, {round(time.monotonic() - start)} s")
         log.info(f"lookups: {', '.join(reply.tool_log) or 'none'}")
         log.info(f"answer: {reply.text.strip()[:600]}")

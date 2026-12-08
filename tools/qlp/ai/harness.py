@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import threading
 from dataclasses import asdict, dataclass, field
@@ -39,14 +40,29 @@ class Outcome:
 _LOCK = threading.Lock()
 _RUN_CALLS = 0  # calls made by this process, shared by every Budget
 _STARTED = dt.datetime.now(dt.timezone.utc)
+NEGATIVE_DAYS = 7  # a failure that would repeat with the same inputs is not asked again for this long
+
+
+def usage_id() -> str:
+    """Who writes the usage log: QLP_USAGE_ID (<family>-<target> in CI), else local. One folder per writer, so
+    parallel jobs never write the same file and their caches merge without conflicts."""
+    raw = os.environ.get("QLP_USAGE_ID", "").strip()
+    return re.sub(r"[^A-Za-z0-9._-]", "_", raw).strip(".") or "local"
+
+
+def usage_log(state_dir: Path, writer: str | None = None) -> Path:
+    """<state>/usage/<writer>/YYYY-MM.jsonl"""
+    return state_dir / "usage" / (writer or usage_id()) / f"{dt.date.today():%Y-%m}.jsonl"
 
 
 class Budget:
     """Counts calls per run and in a rolling window that matches the provider quota (5 hours on the Z.ai Coding Plan).
-    The log lives in the bot state, one JSON line per call, one file per month."""
+    The log lives in the bot state, one JSON line per call, one file per month and writer. The window sums every
+    writer under usage/, the old flat usage/YYYY-MM.jsonl included."""
 
     def __init__(self, cfg: AIConfig, log: Path):
         self.cfg, self.log = cfg, log
+        self.root = next((d for d in log.parents if d.name == "usage"), log.parent)
 
     @property
     def run_calls(self) -> int:
@@ -55,10 +71,11 @@ class Budget:
     def in_window(self) -> int:
         now = dt.datetime.now(dt.timezone.utc)
         since = (now - dt.timedelta(hours=self.cfg.window_hours)).isoformat(timespec="seconds")
-        prev = self.log.with_name(f"{(now.replace(day=1) - dt.timedelta(days=1)):%Y-%m}.jsonl")
+        months = {f"{now:%Y-%m}.jsonl", f"{(now.replace(day=1) - dt.timedelta(days=1)):%Y-%m}.jsonl"}
+        files = [f for f in self.root.rglob("*.jsonl") if f.name in months] if self.root.is_dir() else []
         n = 0
-        for f in {prev, self.log}:
-            if f.exists():
+        for f in files:
+            if f.is_file():
                 for line in f.read_text().splitlines():
                     m = re.search(r'"at": "([^"]+)"', line)
                     if m and m.group(1) >= since:
@@ -77,10 +94,15 @@ class Budget:
         return None
 
     def record(self, task: Task, reply: providers.Reply) -> None:
+        self.record_calls(task.id, task.type, reply.model, getattr(reply, "calls", 1) or 1, reply.usage, reply.duration_s)
+
+    def record_calls(self, task_id: str, task_type: str, model: str, n: int, usage: dict | None = None, seconds: float = 0.0) -> None:
+        """Count n provider calls in this run and in the usage log."""
         global _RUN_CALLS
-        n = getattr(reply, "calls", 1) or 1
-        entry = {"day": dt.date.today().isoformat(), "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "task": task.id, "type": task.type, "model": reply.model,
-                 **reply.usage, "seconds": reply.duration_s, "calls": n}
+        if n <= 0:
+            return
+        entry = {"day": dt.date.today().isoformat(), "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                 "task": task_id, "type": task_type, "model": model, **(usage or {}), "seconds": seconds, "calls": n}
         with _LOCK:
             _RUN_CALLS += n
             self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -132,24 +154,65 @@ def match_shas(items: list[dict], expected: list[str]) -> tuple[list[dict], list
         by_sha[hits[0]] = item
     return [by_sha[e] for e in expected if e in by_sha], unknown, [e for e in expected if e not in by_sha]
 
+def _negative(errors: list[str], truncated: bool) -> str:
+    """Short reason when a failure would repeat with the same inputs, empty when it may pass next time."""
+    if truncated:
+        return "reply hit the output token limit"
+    text = " ".join(errors)
+    if re.search(r"HTTP (400|413|422)\b", text) and not providers._quota(text):
+        return text[:160]
+    if errors and all(e.startswith(("reply ", "$")) for e in errors):
+        return errors[0][:160]
+    return ""
+
+
+def _read_cache(path: Path) -> dict | None:
+    try:
+        saved = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if saved.get("negative"):
+        try:
+            at = dt.datetime.fromisoformat(saved["at"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if dt.datetime.now(dt.timezone.utc) - at > dt.timedelta(days=NEGATIVE_DAYS):
+            return None
+    return saved
+
+
 def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, tools=None) -> Outcome:
-    """tools: an agent.Toolbox to let the model look things up, one provider call per turn."""
+    """tools: an agent.Toolbox to let the model look things up, one provider call per turn.
+    task.meta may set max_turns (lookup turns), max_calls (calls this task may spend) and max_tools_per_turn."""
     if cfg.mode == "off":
         return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
     model = cfg.model_for(task.schema_name)
     thinking = cfg.thinking_for(task.schema_name)
     effort = task.meta.get("effort") or cfg.effort_for(task.schema_name)
-    cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking + ':' + effort)}.json"
-    if cache.exists():
-        saved = json.loads(cache.read_text())
-        out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True)
+    cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking + ':' + effort, tools is not None)}.json"
+    saved = _read_cache(cache) if cache.exists() else None
+    if saved:
+        out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True,
+                      truncated=bool(saved.get("truncated")))
+        if saved.get("negative"):
+            out.notes.append(f"failed on {saved['at'][:10]} with the same inputs, asked again after {NEGATIVE_DAYS} days")
         if out.data:
             _post_check(task, out.data, out)
         return out
 
-    budget = Budget(cfg, state_dir / "usage" / f"{dt.date.today():%Y-%m}.jsonl")
+    budget = Budget(cfg, usage_log(state_dir))
     contexts = [cfg.context_lines] + ([cfg.context_lines_retry] if task.type in RESOLVE and task.files else [])
     out, data, parse_retry = Outcome("needs_human"), None, True
+    max_turns = task.meta.get("max_turns") or cfg.max_tool_turns
+    cap = task.meta.get("max_calls")
+    spent = [0]  # calls of this task, recorded
+
+    def allow(n: int = 0) -> str | None:
+        if cap is not None and spent[0] + n >= cap:
+            return f"task budget of {cap} calls used"
+        return budget.allow(n)
+
+    history: list | None = None
     i = 0
     while i < len(contexts):
         task.context_lines = contexts[i]
@@ -158,20 +221,25 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
         if size_kb > cfg.max_prompt_kb:
             out.errors.append(f"prompt is {size_kb} KB, over the {cfg.max_prompt_kb} KB limit, resolve by hand")
             break
-        stop = budget.allow()
+        stop = allow()
         if stop:
             return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
+        limit = task.meta.get("max_tokens") or cfg.max_output_tokens.get(task.schema_name, 4000)
+        meter: dict = {"calls": 0, "usage": {}}
         try:
-            limit = task.meta.get("max_tokens") or cfg.max_output_tokens.get(task.schema_name, 4000)
             if tools is not None:
                 from . import agent
-                reply = agent.complete(cfg, prompt.system, prompt.user, tools=tools, max_turns=cfg.max_tool_turns,
-                                       allow=budget.allow, max_tokens=limit, model=model, thinking=thinking, effort=effort)
+                reply = agent.complete(cfg, prompt.system, prompt.user, tools=tools, max_turns=0 if history else max_turns,
+                                       allow=allow, max_tokens=limit, model=model, thinking=thinking, effort=effort,
+                                       nonce=prompt.nonce, meter=meter, history=history,
+                                       max_tools_per_turn=task.meta.get("max_tools_per_turn", 0))
             else:
                 reply = call(cfg, prompt.system, prompt.user, max_tokens=limit, model=model, thinking=thinking, effort=effort)
+                meter = {"calls": getattr(reply, "calls", 1) or 1, "usage": dict(reply.usage)}
         except providers.Deferred as e:
-            return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)
+            return Outcome("deferred", errors=[str(e)], calls=out.calls + meter["calls"], usage=out.usage)
         except providers.ProviderError as e:
+            out.calls += meter["calls"]
             if effort != "default" and re.search(r"HTTP 4\d\d", str(e)) and re.search(r"effort|output_config", str(e), re.I):
                 out.notes.append(f"effort {effort} was refused ({str(e)[:120]}), retried without it")
                 effort = "default"
@@ -182,8 +250,11 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
                 continue
             out.errors.append(str(e))
             break
-        budget.record(task, reply)
-        out.calls += getattr(reply, "calls", 1) or 1
+        finally:  # every call sent counts, also when the loop above raised half way
+            if meter["calls"]:
+                spent[0] += meter["calls"]
+                budget.record_calls(task.id, task.type, model, meter["calls"], meter["usage"])
+        out.calls += meter["calls"]
         out.tool_log = getattr(reply, "tool_log", [])
         out.seconds += reply.duration_s
         out.prompt, out.system_chars, out.raw, out.model = prompt.user, len(prompt.system), reply.text, reply.model
@@ -196,21 +267,32 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
             out.errors = errors + (["reply hit the output token limit"] if reply.truncated else [])
             if parse_retry and not reply.truncated:
                 parse_retry = False
+                if tools is not None and getattr(reply, "messages", None):  # one more turn on the same conversation
+                    history = reply.messages + [{"role": "user", "content": "That reply did not match the schema ("
+                                                 + errors[0][:200] + "). Reply now with the JSON object only."}]
                 continue
             data = None
             break
         out.errors = []
         if task.type in RESOLVE and data["status"] == "needs_context" and i + 1 < len(contexts):
             i += 1
+            history = None
             continue
         break
 
     if data:
         out.data = data
         _post_check(task, data, out)
-    if out.data:  # failures without a reply are not cached, so the next run retries them
+    if out.data:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps({"status": out.status, "data": out.data, "errors": out.errors}))
+    else:
+        reason = _negative(out.errors, out.truncated)
+        if reason:  # deterministic failure: same inputs, same failure, so it waits a week before costing again
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"status": out.status, "data": None, "errors": out.errors, "negative": True,
+                                         "reason": reason, "truncated": out.truncated,
+                                         "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
     return out
 
 

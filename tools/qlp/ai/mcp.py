@@ -5,6 +5,7 @@ Used for the Z.ai Coding Plan web search and web reader servers. Tool results ar
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -14,7 +15,26 @@ PROTOCOL = "2025-03-26"
 
 
 class MCPError(Exception):
-    pass
+    def __init__(self, msg: str, code: int = 0):
+        super().__init__(msg)
+        self.code = code
+
+    @property
+    def lost_session(self) -> bool:
+        return self.code == 404 or "session" in str(self).lower()
+
+
+def sse_messages(raw: str) -> list[str]:
+    """Data of each server-sent event, multi-line data fields joined with newlines."""
+    events, cur = [], []
+    for line in raw.splitlines() + [""]:
+        if not line.strip():
+            if cur:
+                events.append("\n".join(cur))
+            cur = []
+        elif line.startswith("data:"):
+            cur.append(line[6:] if line.startswith("data: ") else line[5:])
+    return events
 
 
 class Server:
@@ -42,15 +62,19 @@ class Server:
                     raw = r.read().decode(errors="replace")
                     kind = r.headers.get("content-type", "")
             except urllib.error.HTTPError as e:
-                raise MCPError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}") from None
-            except (urllib.error.URLError, TimeoutError) as e:
-                raise MCPError(f"network: {e}") from None
+                raise MCPError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}", e.code) from None
+            except (OSError, http.client.HTTPException) as e:
+                raise MCPError(f"network: {type(e).__name__}: {str(e)[:200]}") from None
         if notify or not raw.strip():
             return {}
         if "text/event-stream" in kind:  # take the last JSON-RPC message carried by the stream
-            datas = [l[5:].strip() for l in raw.splitlines() if l.startswith("data:")]
-            raw = next((d for d in reversed(datas) if d.startswith("{")), "{}")
-        reply = json.loads(raw)
+            raw = next((d for d in reversed(sse_messages(raw)) if d.lstrip().startswith("{")), "{}")
+        try:
+            reply = json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise MCPError(f"reply is not JSON: {e}") from None
+        if not isinstance(reply, dict):
+            raise MCPError("reply is not a JSON-RPC object")
         if "error" in reply:
             raise MCPError(str(reply["error"])[:300])
         return reply.get("result") or {}
@@ -64,7 +88,14 @@ class Server:
         return self.tools
 
     def call(self, name: str, args: dict) -> str:
-        res = self._send("tools/call", {"name": name, "arguments": args})
+        try:
+            res = self._send("tools/call", {"name": name, "arguments": args})
+        except MCPError as e:
+            if not e.lost_session:
+                raise
+            self.session = ""  # the server dropped the session, open a new one and try once more
+            self.connect()
+            res = self._send("tools/call", {"name": name, "arguments": args})
         parts = [c.get("text", "") for c in res.get("content", []) if c.get("type") == "text"]
         text = "\n".join(parts) or json.dumps(res.get("structuredContent") or res)[:4000]
         return ("tool error: " if res.get("isError") else "") + text

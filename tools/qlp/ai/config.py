@@ -30,6 +30,8 @@ class AIConfig:
     run_hours: float = 0                # stop asking after this many hours of a run, 0 for no limit
     review_tools: bool = False          # the review may grep and read our tree and search upstream
     max_tool_turns: int = 8             # provider calls one review may spend on lookups
+    compare_max_calls: int = 20         # provider calls the file comparisons (T8) may spend in one run
+    compare_tool_turns: int = 4         # lookup turns one comparison may spend
     web_tools: bool = False             # web search and web reader through the provider's MCP servers
     web_calls_per_run: int = 30         # MCP calls have their own monthly quota
     mcp_web_search: str = "https://api.z.ai/api/mcp/web_search_prime/mcp"

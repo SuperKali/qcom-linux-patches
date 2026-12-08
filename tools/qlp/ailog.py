@@ -107,7 +107,7 @@ def _call(key: str, name: str, items: int, res, note: str) -> None:
         log.console.print(f"{'':<15}[dim]{escape(e)}[/]", highlight=False)
     if res.prompt or res.raw:
         start = res.prompt.find("<data-")
-        entry = {"step": key, "call": name, "status": result, "usage": res.usage, "seconds": round(res.seconds),
+        entry = {"step": key, "call": name, "status": result, "calls": res.calls, "usage": res.usage, "seconds": round(res.seconds),
                  "model": res.model, "sent": res.prompt[start:] if start >= 0 else res.prompt, "reply": res.raw,
                  "lookups": getattr(res, "tool_log", [])}
         if res.truncated and getattr(res, "reasoning", ""):  # the end of a runaway reasoning shows where it got stuck

@@ -1,7 +1,7 @@
 """Multi-turn calls with read-only tools on our kernel tree, so the model checks code instead of guessing it.
 
 Anthropic Messages API only. Every turn is one provider call and counts against the budget.
-Tool output is file content from vendor trees: it goes back as data, never as instructions.
+Tool output is file content from vendor trees: it goes back wrapped in the prompt's nonce data blocks, never as instructions.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -18,23 +19,28 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from .. import log
 from . import mcp
 from .config import AIConfig
-from .providers import Deferred, ProviderError, Reply, _post, _usage
+from .providers import Deferred, ProviderError, Reply, _post, _usage, run_deadline
 
-MAX_TOOL_LINES = 150
-MAX_GREP_HITS = 60
+MAX_TOOL_LINES = 120
+MAX_GREP_HITS = 30
+MAX_HISTORY_CHARS = 2500
+MAX_VENDOR_HITS = 20
+MAX_MAINLINE_HITS = 8
+GITHUB_DOWN = "GitHub lookup unavailable (rate limited), do not retry it in this call"
 TOOLS = [
     {"name": "grep", "description": "Search our kernel tree (the whole batch applied) with a POSIX extended regex. "
-                                    "Returns file:line:text, at most 60 hits.",
+                                    "Returns file:line:text, at most 30 hits.",
      "input_schema": {"type": "object", "properties": {
          "pattern": {"type": "string", "description": "extended regex, for example 'dw_pcie_suspend_noirq\\('"},
          "path": {"type": "string", "description": "file or directory to search in, for example drivers/pci/controller/dwc"}},
          "required": ["pattern"]}},
-    {"name": "read", "description": "Read lines of a file in our kernel tree, at most 150 lines per call.",
+    {"name": "read", "description": "Read lines of a file in our kernel tree, at most 120 lines per call.",
      "input_schema": {"type": "object", "properties": {
          "path": {"type": "string"}, "start": {"type": "integer", "description": "first line, from 1"},
-         "lines": {"type": "integer", "description": "how many lines, at most 150"}}, "required": ["path"]}},
+         "lines": {"type": "integer", "description": "how many lines, at most 120"}}, "required": ["path"]}},
     {"name": "definition", "description": "Body of a C function, macro or struct in our kernel tree, found by name.",
      "input_schema": {"type": "object", "properties": {
          "name": {"type": "string"}, "path": {"type": "string", "description": "optional directory to narrow the search"}},
@@ -53,11 +59,18 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"pattern": {"type": "string", "description": "extended regex on the message"}},
                       "required": ["pattern"]}},
     {"name": "mainline_commits", "description": "Search mainline Linux (torvalds/linux) commits by text, for example a function "
-                                                "name, a subject or 'Fixes: <sha12>'. Returns up to 10 commits, newest first.",
+                                                "name, a subject or 'Fixes: <sha12>'. Returns up to 8 commits, newest first.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
     {"name": "mainline_commit", "description": "Message and changed lines of one mainline commit by sha.",
      "input_schema": {"type": "object", "properties": {"sha": {"type": "string"}}, "required": ["sha"]}},
 ]
+
+
+class GitHubUnavailable(Exception):
+    """GitHub refused with 403 or 429: rate limited, the model should stop asking."""
+
+
+_GH_STATE = {"warned": False}
 
 
 def _github(path: str, params: dict | None = None) -> dict:
@@ -65,21 +78,32 @@ def _github(path: str, params: dict | None = None) -> dict:
     headers = {"accept": "application/vnd.github+json", "user-agent": "qlp"}
     if os.environ.get("GH_TOKEN"):
         headers["authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        if e.code != 401 or "authorization" not in headers:
-            raise
-        headers.pop("authorization")  # the app token lasts one hour, a long run goes on without it
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
-            return json.loads(r.read())
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429):
+                raise GitHubUnavailable(f"HTTP {e.code}") from None
+            if e.code != 401 or "authorization" not in headers:
+                raise
+            headers.pop("authorization")  # the app token lasts one hour, a long run goes on without it
+            if not _GH_STATE["warned"]:
+                _GH_STATE["warned"] = True
+                log.warn("GitHub token refused (401), lookups go on unauthenticated with a lower rate limit", title="ai")
+    raise GitHubUnavailable("no answer")
+
+
+def data_block(nonce: str, name: str, text: str) -> str:
+    """Tool output as a data block with the prompt's nonce, so the model treats it as data."""
+    text = text.replace(f"data-{nonce}", "data-redacted")
+    return f'<data-{nonce} name="tool:{name}">\n{text}\n</data-{nonce}>'
 
 
 BLOCKED_HOSTS = ("kernel.org",)  # lore and git.kernel.org sit behind Anubis, we do not fetch around it
 _WEB: dict[str, tuple[mcp.Server, dict]] = {}  # our tool name -> (server, MCP tool spec), filled once per run
 _WEB_LOCK = threading.Lock()
-_WEB_STATE = {"ready": False, "used": 0}
+_WEB_STATE = {"ready": False, "used": 0, "tried": 0}  # used: successful calls, tried: every attempt
 
 
 def web_tools(cfg: AIConfig) -> dict[str, tuple[mcp.Server, dict]]:
@@ -132,13 +156,16 @@ class Toolbox:
         if ours == "web_read" and any(h in text for h in BLOCKED_HOSTS):
             return "kernel.org pages are not read by this tool, use mainline_commits or mainline_commit"
         with _WEB_LOCK:
-            if _WEB_STATE["used"] >= self.web_limit:
+            if _WEB_STATE["used"] >= self.web_limit or _WEB_STATE["tried"] >= 2 * self.web_limit:
                 return "no web calls left in this run"
-            _WEB_STATE["used"] += 1
+            _WEB_STATE["tried"] += 1
         try:
             out = server.call(spec["name"], args)
-        except mcp.MCPError as e:
-            return f"web tool failed: {e}"
+        except Exception as e:  # any failure goes back to the model as text, the run goes on
+            return f"web tool failed: {type(e).__name__}: {str(e)[:200]}"
+        if not out.startswith("tool error: "):
+            with _WEB_LOCK:
+                _WEB_STATE["used"] += 1
         return out[:6000] + ("\n... cut" if len(out) > 6000 else "")
 
     def _path(self, rel: str) -> Path | None:
@@ -151,6 +178,9 @@ class Toolbox:
         return p if p.exists() else None
 
     def run(self, name: str, args: dict) -> str:
+        """Run one tool. Never raises: any failure is returned to the model as text."""
+        if not isinstance(args, dict):
+            args = {}
         if name in self.web:
             out = self._web_call(name, args)
             self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:120])
@@ -159,8 +189,10 @@ class Toolbox:
             out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("pattern", "path", "start", "lines", "name", "query", "sha", "patch")})
         except (TypeError, AttributeError):
             out = f"unknown tool or bad arguments: {name} {args}"
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
-            out = f"error: {e}"
+        except GitHubUnavailable:
+            out = GITHUB_DOWN
+        except Exception as e:
+            out = f"error: {type(e).__name__}: {str(e)[:200]}"
         self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:120])
         return out
 
@@ -263,7 +295,8 @@ class Toolbox:
                 body = re.sub(r"<!--.*?-->", "", pr.get("body") or "", flags=re.S)
                 body = re.split(r"\n#+ *Summary by CodeRabbit", body)[0].strip()  # bot summaries add nothing
                 out.append(f"PR #{pr['number']} {pr['title']}\n{body[:700]}")
-        return "\n\n".join(out)[:5000]
+        text = "\n\n".join(out)
+        return text[:MAX_HISTORY_CHARS] + ("\n... cut" if len(text) > MAX_HISTORY_CHARS else "")
 
     def _vendor_commits(self, pattern: str) -> str:
         if not self.vendor_range:
@@ -271,15 +304,17 @@ class Toolbox:
         r = subprocess.run(["git", "log", "--format=%h %s", "-E", "-i", f"--grep={pattern}", self.vendor_range],
                            cwd=self.work, capture_output=True, text=True, timeout=60)
         hits = r.stdout.splitlines()
-        return "\n".join(hits[:30]) + (f"\n... {len(hits) - 30} more" if len(hits) > 30 else "") if hits else "no match"
+        more = f"\n... {len(hits) - MAX_VENDOR_HITS} more, narrow the pattern" if len(hits) > MAX_VENDOR_HITS else ""
+        return "\n".join(h[:160] for h in hits[:MAX_VENDOR_HITS]) + more if hits else "no match"
 
     def _mainline_commits(self, query: str) -> str:
-        data = _github("search/commits", {"q": f"repo:torvalds/linux {query}", "per_page": 10, "sort": "committer-date"})
+        data = _github("search/commits", {"q": f"repo:torvalds/linux {query}", "per_page": MAX_MAINLINE_HITS,
+                                         "sort": "committer-date"})
         items = data.get("items", [])
         if not items:
             return "no match in mainline"
         return "\n".join(f"{i['sha'][:12]} {i['commit']['committer']['date'][:10]} {i['commit']['message'].splitlines()[0]}"
-                         for i in items) + f"\n({data.get('total_count', len(items))} matches)"
+                         for i in items[:MAX_MAINLINE_HITS]) + f"\n({data.get('total_count', len(items))} matches)"
 
     def _mainline_commit(self, sha: str) -> str:
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha or ""):
@@ -293,48 +328,74 @@ class Toolbox:
         return "\n".join(lines[:MAX_TOOL_LINES]) + (f"\n... {extra} more lines" if extra > 0 else "")
 
 
+_TOOL_CHOICE = {"ok": True}  # cleared when the endpoint refuses tool_choice none
+
+
 def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_turns: int, allow: Callable[[int], str | None],
-             max_tokens: int = 16000, model: str | None = None, thinking: str | None = None, effort: str | None = None) -> Reply:
-    """Loop until the model answers without asking for a tool. The last turn asks for the answer."""
+             max_tokens: int = 16000, model: str | None = None, thinking: str | None = None, effort: str | None = None,
+             nonce: str = "", meter: dict | None = None, history: list | None = None, max_tools_per_turn: int = 0) -> Reply:
+    """Loop until the model answers without asking for a tool. The last turn sends tool_choice none to get the answer.
+
+    allow(n) is asked before every call with the n calls this loop already made. meter, when given, is updated after
+    every call with "calls" and "usage", so the caller can record turns even when the loop raises. history replaces
+    the prompt with a whole conversation, for one more turn after a reply that did not parse."""
     if cfg.api != "anthropic":
         raise ProviderError("tools need the anthropic api")
     if not cfg.api_key:
         raise ProviderError(f"{cfg.api_key_env} is not set")
     model = model or cfg.model
+    nonce = nonce or secrets.token_hex(6)
+    meter = meter if meter is not None else {}
     start = time.monotonic()
     auth = {"x-api-key": cfg.api_key} if cfg.auth == "x-api-key" else {"authorization": f"Bearer {cfg.api_key}"}
     headers = {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}
-    messages: list[dict] = [{"role": "user", "content": prompt}]
-    usage = {"input": 0, "output": 0, "cached": 0}
+    messages: list[dict] = list(history) if history else [{"role": "user", "content": prompt}]
+    usage = meter.setdefault("usage", {"input": 0, "output": 0, "cached": 0})
     reasoning, turns, data = [], 0, {}
     while True:
         stop = allow(turns)
         if stop:
             raise Deferred(stop)
+        final = turns >= max_turns
         body = {"model": model, "max_tokens": max_tokens, "system": [{"type": "text", "text": system}],
                 "messages": messages, "tools": tools.specs()}
+        if final and _TOOL_CHOICE["ok"]:
+            body["tool_choice"] = {"type": "none"}
         if effort and effort != "default":
             body["output_config"] = {"effort": effort}
         if thinking == "disabled":
             body["thinking"] = {"type": "disabled"}
-        data = _post(f"{cfg.base_url.rstrip('/')}/v1/messages", headers, body, cfg.timeout_s)
+        url = f"{cfg.base_url.rstrip('/')}/v1/messages"
+        try:
+            data = _post(url, headers, body, cfg.timeout_s, deadline=run_deadline(cfg))
+        except ProviderError as e:
+            if "tool_choice" not in body or isinstance(e, Deferred) or "tool_choice" not in str(e):
+                raise
+            _TOOL_CHOICE["ok"] = False  # endpoint without tool_choice none, the closing text alone asks for the answer
+            body.pop("tool_choice")
+            data = _post(url, headers, body, cfg.timeout_s, deadline=run_deadline(cfg))
         turns += 1
+        meter["calls"] = meter.get("calls", 0) + 1
         for k, v in _usage("anthropic", data.get("usage") or {}).items():
-            usage[k] += v
+            usage[k] = usage.get(k, 0) + v
         content = data.get("content") or []
         reasoning += [b.get("thinking", "") for b in content if b.get("type") == "thinking"]
         calls = [b for b in content if b.get("type") == "tool_use"]
-        if data.get("stop_reason") != "tool_use" or not calls:
+        if data.get("stop_reason") != "tool_use" or not calls or final:
             break
         messages.append({"role": "assistant", "content": content})
-        results = [{"type": "tool_result", "tool_use_id": b["id"], "content": tools.run(b.get("name", ""), b.get("input") or {})}
-                   for b in calls]
+        results = []
+        for i, b in enumerate(calls):
+            if max_tools_per_turn and i >= max_tools_per_turn:
+                out = f"limit reached: at most {max_tools_per_turn} lookups per turn, this one was not run"
+            else:
+                out = tools.run(b.get("name", ""), b.get("input") or {})
+            results.append({"type": "tool_result", "tool_use_id": b["id"], "content": data_block(nonce, b.get("name", ""), out)})
         if turns >= max_turns:
             results.append({"type": "text", "text": "No more tool calls are available. Reply now with the JSON object only."})
         messages.append({"role": "user", "content": results})
-        if turns > max_turns:
-            break
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-    return Reply(text=text, model=data.get("model", model), usage=usage, duration_s=round(time.monotonic() - start, 1),
+    convo = messages + [{"role": "assistant", "content": [{"type": "text", "text": text or "(no answer)"}]}]
+    return Reply(text=text, model=data.get("model", model), usage=dict(usage), duration_s=round(time.monotonic() - start, 1),
                  truncated=data.get("stop_reason") == "max_tokens", reasoning="\n".join(reasoning), calls=turns,
-                 tool_log=list(tools.log))
+                 tool_log=list(tools.log), messages=convo)
