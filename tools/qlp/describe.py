@@ -7,6 +7,7 @@ A reply that fails the prose lint is dropped and the fallback is used.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -21,8 +22,27 @@ MAX_COMMITS = 12
 MAX_CALLS = 40   # descriptions are outside the per-run budget, so they get their own cap
 
 
-def fallback(g: Group, picks: list) -> None:
-    """Without the AI: the subject of a single commit, the common prefix of a set, and the assessment reasons."""
+TRAILER = re.compile(r"^[A-Za-z-]+: \S")
+MAX_PARAGRAPH = 600
+
+
+def paragraph(message: str) -> str:
+    """First paragraph of a commit message body, unwrapped: the upstream author's own words."""
+    body = message.split("\n", 1)[1] if "\n" in message else ""
+    for block in body.strip().split("\n\n"):
+        lines = [l.strip() for l in block.splitlines() if l.strip()]
+        if lines and not all(TRAILER.match(l) or l.startswith("(cherry picked") for l in lines):
+            text = " ".join(lines)
+            if len(text) > MAX_PARAGRAPH:
+                cut = text[:MAX_PARAGRAPH].rsplit(". ", 1)[0]
+                text = cut + "." if len(cut) > 80 else text[:MAX_PARAGRAPH].rsplit(" ", 1)[0] + " ..."
+            return text
+    return ""
+
+
+def fallback(g: Group, picks: list, messages: dict[str, str] | None = None) -> None:
+    """Without the AI: the subject of a single commit or the common prefix of a set, and the first paragraph the
+    upstream author wrote. The assessment notes are terse and stay out of the pull request."""
     first = picks[0]
     if g.key == "config":  # the commit subject says defconfig, the pull request changes kernel.config
         opts = [f"CONFIG_{k}" for c in picks for k in c.kconfig]
@@ -34,13 +54,19 @@ def fallback(g: Group, picks: list) -> None:
     else:
         common = prefix(first.subject) if all(prefix(c.subject) == prefix(first.subject) for c in picks) else ""
         g.title = f"{common}: {len(picks)} patches from one series" if common else f"{first.subject} and {len(picks) - 1} more"
-    reasons = list(dict.fromkeys(c.reason for c in picks if c.reason))
-    g.text = " ".join(r.rstrip(".") + "." for r in reasons[:3])
+    messages = messages or {}
+    g.text = next((paragraph(messages[c.sha]) for c in picks if paragraph(messages.get(c.sha, ""))), "")
     tests = [c.review.get("test") for c in picks if c.review and c.review.get("test")]
     g.test = tests[0] if tests else ""
     risks = [(c.ai or {}).get("risk") for c in picks]
     g.risk = next((r for r in ("high", "medium", "low") if r in risks), "")
     g.described_by = "rules"
+
+
+def _message(c, work: Path) -> str:
+    if c.overlay or c.upstream_file or c.follows or c.kconfig:
+        return ""
+    return subprocess.run(["git", "log", "-1", "--format=%B", c.sha], cwd=work, capture_output=True, text=True).stdout
 
 
 def _commit(c, work: Path) -> dict:
@@ -55,8 +81,9 @@ def _commit(c, work: Path) -> dict:
 
 
 def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: Path, cfg: AIConfig, state: Path) -> None:
+    messages = {s: _message(by_sha[s], work) for g in groups for s in g.shas}
     for g in groups:
-        fallback(g, [by_sha[s] for s in g.shas])
+        fallback(g, [by_sha[s] for s in g.shas], messages)
     if not (cfg.summaries and cfg.mode == "ci" and cfg.api_key) or not groups:
         return
     ailog.section("Pull request descriptions", f"{cfg.model_for('summary')} · {len(groups)} groups")

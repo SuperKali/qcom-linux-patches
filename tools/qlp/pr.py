@@ -55,27 +55,25 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
             return f"[{_esc(name)}]({c['url']})"
         return _link(c.get("origin") or res["repo"], c["sha"])
 
-    out = [_esc(g.get("text") or "No description, see the commits below.")]
+    out = [_esc(g.get("text") or "See the commit messages below.")]
     if g.get("test"):
         out += ["", f"**Test on the board:** {_esc(g['test'])}"]
     fixes = sorted({c["fixes"] for c in picks if c.get("fixes")})
     if fixes:
         out += ["", f"Fixes our {', '.join(f'`{f}`' for f in fixes)}."]
-    out += ["", "| Patch | Upstream | Subject | Risk |", "|:--|:--|:--|:--|"]
+    out += ["", "| Patch | Upstream | Subject |", "|:--|:--|:--|"]
     for c in picks:
         name = c["patch_file"] or (c.get("overlay") or "").rsplit("/", 1)[-1]
         if c.get("config_file"):
             name = "kernel.config: " + ", ".join(f"CONFIG_{k}={v}" for k, v in c.get("kconfig", {}).items())
-        out.append(f"| `{name}` | {link(c)} | {_esc(c['subject'])} | {(c.get('ai') or {}).get('risk', '-')} |")
+        out.append(f"| `{name}` | {link(c)} | {_esc(c['subject'])} |")
     notes = [c for c in picks if c.get("review") and c["review"]["verdict"] != "ok"]
     if notes:
         out += ["", "**AI review**", "", "| Patch | Verdict | Notes |", "|:--|:--|:--|"]
         out += [f"| `{c['patch_file']}` | {c['review']['verdict']} | {_esc(' '.join(c['review']['notes']))} |" for c in notes]
-    elif any(c.get("review") for c in picks):
-        out += ["", "The AI review found nothing to flag."]
-    by = "the AI from the commits, check it against the diff" if g.get("described_by") == "ai" else "the bot from the assessment"
-    out += ["", f"Description written by {by}. Comment `/skip <sha or file> [reason]` to drop one patch for good, "
-            "or close this pull request to skip all of it. Nothing is merged without review."]
+    if g.get("described_by") == "ai":
+        out += ["", "Description written by the AI, check it against the diff."]
+    out += ["", "Comment `/skip <sha or file> [reason]` to drop a patch for good. Closing this pull request skips all of them."]
     if log_url:
         out += ["", f"Full log: {log_url}"]
     out += ["", f"<!-- qlp-group {g['id']} refs={','.join(refs(c) for c in picks)} -->"]
@@ -136,8 +134,8 @@ def _origin(res: dict, c: dict) -> str:
     if c.get("upstream_file"):
         return f"{c['upstream_file']} from {res['source']} {res['branch']}"
     if c.get("origin"):
-        return f"Mainline commit {c['sha'][:12]}, a fix for {c.get('fixes') or 'one of our patches'},"
-    return f"Backport of {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} from {res['branch']}"
+        return f"Mainline fix {c['sha'][:12]} for {c.get('fixes') or 'one of our patches'}"
+    return f"From {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} on {res['branch']}"
 
 
 def open_or_update(result_file: str, log_url: str | None, push_url: str) -> list[str]:
@@ -214,7 +212,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
 
     old = open_now.pop(f"bot/{fam}-{tgt}", None)
     if old:  # the single rolling pull request of earlier runs
-        _close(old["number"], "Split into one pull request per series or topic, see the new ones.")
+        _close(old["number"], "Replaced by one pull request per series.")
         log.ok(f"closed #{old['number']}, replaced by one pull request per topic")
     # a leftover branch with that name blocks every bot/<family>-<target>/<group> branch
     subprocess.run(["git", "push", "-q", push_url, "--delete", f"refs/heads/bot/{fam}-{tgt}"], cwd=REPO_ROOT, capture_output=True)
@@ -238,8 +236,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     for branch, pr in open_now.items():
         if branch in wanted or branch == prefix + "housekeeping":
             continue
-        _close(pr["number"], "Nothing is left to propose here: it landed on main, upstream dropped it, or it moved to "
-               "another pull request. The status issue lists what needs a look.")
+        _close(pr["number"], "Nothing left to propose. It landed on main, upstream dropped it, or it moved to another pull request.")
         log.ok(f"closed #{pr['number']}, {branch.removeprefix(prefix)} is no longer proposed")
     house = {f: saved[f] for f in extra if f in saved and f.name != "sources.lock.yaml"}
     url = _housekeeping(res, prefix + "housekeeping", house, open_now.get(prefix + "housekeeping"), push_url)
@@ -296,7 +293,7 @@ def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: di
         f = _file(c, archive)
         _git("add", str(f.relative_to(REPO_ROOT)))
         if _staged():  # already on main when an earlier pull request merged during this run
-            _git("commit", "-q", "-m", c["subject"], "-m", f"{_origin(res, c)} into the {fam} {tgt} series.", "--trailer", SOB)
+            _git("commit", "-q", "-m", c["subject"], "-m", f"{_origin(res, c)}.", "--trailer", SOB)
             commits += 1
     conf = [c for c in picks if c.get("config_file")]
     if conf:  # one commit, every config pick edits the same file
@@ -315,7 +312,7 @@ def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: di
     if not commits:
         log.ok(f"{g['id']}: already on main")
         if existing:
-            _close(existing["number"], "Everything here is already on main.")
+            _close(existing["number"], "Already on main.")
         return ""
     changed = _push(branch, push_url, existing)
     states = set()
@@ -351,12 +348,11 @@ def _housekeeping(res: dict, branch: str, write: dict[Path, bytes], existing: di
             commits += 1
     if not commits:
         if existing:
-            _close(existing["number"], "Nothing left to record, main is up to date.")
+            _close(existing["number"], "Nothing left to record.")
         return ""
     changed = _push(branch, push_url, existing)
-    text = (f"Decisions taken on the {fam} {tgt} pull requests, from `/skip` and `/take` comments and from pull requests "
-            "closed without merging, plus the README board table when it changed. Merge it to keep them, edit the file "
-            "to change one.\n")
+    text = (f"Records the `/skip` and `/take` comments and the pull requests closed without merging on {fam} {tgt}, plus the "
+            f"README board table when it changed. Edit `decisions/{fam}.yaml` here to change a decision.\n")
     return _publish(branch, f"{fam}/{tgt}: record maintainer decisions", text,
                     labels_for("housekeeping", fam, tgt, set()), existing, changed)
 

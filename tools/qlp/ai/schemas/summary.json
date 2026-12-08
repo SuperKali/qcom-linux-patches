@@ -14,7 +14,7 @@
     },
     "text": {
       "type": "string",
-      "maxLength": 700
+      "maxLength": 500
     },
     "test": {
       "type": "string",

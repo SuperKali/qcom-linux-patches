@@ -74,8 +74,12 @@ def test_fallback_title_of_a_single_patch_is_its_subject():
     from qlp import describe
 
     g = groups.Group("x", "run:1:", ["1"])
-    describe.fallback(g, [_c("1", "clk: qcom: clk-rcg2: fix mnd", reason="fixes overflow", kconfig={})])
-    assert g.title == "clk: qcom: clk-rcg2: fix mnd" and g.text == "fixes overflow."
+    msg = ("clk: qcom: clk-rcg2: fix mnd\n\nThe M/N computation overflowed a u16 and\nleft pre_div at 0.\n\n"
+           "Second paragraph.\n\nSigned-off-by: A <a@b>\n")
+    describe.fallback(g, [_c("1", "clk: qcom: clk-rcg2: fix mnd", reason="notes; terse", kconfig={})], {"1": msg})
+    assert g.title == "clk: qcom: clk-rcg2: fix mnd"
+    assert g.text == "The M/N computation overflowed a u16 and left pre_div at 0."
+    assert describe.paragraph("subject\n\nSigned-off-by: A <a@b>\n(cherry picked from commit abc)\n") == ""
     g2 = groups.Group("y", "run:2:", ["1", "2"])
     describe.fallback(g2, [_c("1", "media: iris: a", kconfig={}), _c("2", "media: iris: b", kconfig={})])
     assert g2.title == "media: iris: 2 patches from one series"
