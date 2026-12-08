@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 from pathlib import Path
@@ -92,11 +93,37 @@ def body(res: dict, log_url: str | None) -> str:
     return "\n".join(out) + "\n"
 
 
+CREDENTIALS = re.compile(r"(https?://)[^/@\s]+@")
+
+
+def _hide(text: str) -> str:
+    """Drop credentials from URLs before anything reaches the log."""
+    return CREDENTIALS.sub(r"\1***@", text)
+
+
 def _git(*args: str, env: dict | None = None) -> str:
     r = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, env=env)
     if r.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
+        raise RuntimeError(_hide(f"git {' '.join(args)}: {r.stderr.strip()}"))
     return r.stdout.strip()
+
+
+def _on_latest_main(branch: str, push_url: str, files: list[Path]) -> None:
+    """Start the bot branch from main as it is now, not from the commit this run checked out.
+
+    main may move during a long run. A branch built on the old commit differs from main in files the
+    bot must not touch, such as workflows, and GitHub refuses the push from an app without that permission.
+    """
+    if os.environ.get("CI") != "true":
+        raise RuntimeError("qlp pr resets the checkout to main and only runs in CI")
+    saved = {f: f.read_bytes() for f in files if f.exists()}
+    _git("fetch", "-q", push_url, "+refs/heads/main:refs/remotes/origin/main")
+    _git("reset", "-q", "--hard")
+    _git("clean", "-q", "-fd", "--", "families")
+    _git("switch", "-q", "-C", branch, "refs/remotes/origin/main")
+    for f, data in saved.items():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
 
 
 def _gh(*args: str) -> str:
@@ -116,7 +143,7 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
     if not picked:
         log.ok("nothing new to propose")
         return ""
-    _git("switch", "-q", "-C", branch)
+    _on_latest_main(branch, push_url, [archive / c["patch_file"] for c in picked])
     for c in picked:
         _git("add", str((archive / c["patch_file"]).relative_to(REPO_ROOT)))
         _git("commit", "-q", "-m", c["subject"], "-m",
@@ -141,6 +168,7 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
     issues = [i for i in prose.lint(text)]
     for i in issues:
         log.warn(f"PR body: {i}")
+    log.info(f"pushing {branch} on main {_git('rev-parse', '--short', 'refs/remotes/origin/main')}")
     _git("push", "-q", "--force", push_url, f"HEAD:refs/heads/{branch}")
     states = set()
     if any(c["status"] in ("conflict", "maybe") for c in res["candidates"]):
