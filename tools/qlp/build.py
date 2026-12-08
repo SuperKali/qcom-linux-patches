@@ -62,7 +62,7 @@ def _env(work: Path) -> dict:
              "KBUILD_BUILD_HOST": "qlp"}
     if shutil.which("ccache"):
         extra.update({"CCACHE_DIR": str(CACHE / "ccache"), "CCACHE_BASEDIR": str(work), "CCACHE_NOHASHDIR": "1",
-                      "CCACHE_COMPILERCHECK": "content", "CCACHE_MAXSIZE": "1500M"})
+                      "CCACHE_COMPILERCHECK": "content", "CCACHE_MAXSIZE": "1G"})
     return clean_env(extra)
 
 

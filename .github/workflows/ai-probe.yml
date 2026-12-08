@@ -77,3 +77,23 @@ jobs:
         with:
           path: .cache/ai/usage/probe
           key: ai-usage-probe-${{ github.run_id }}
+
+  prune:
+    name: Prune the caches
+    needs: probe
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write  # delete cache entries, this job runs no third-party code
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Keep only the newest entry per cache key prefix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/prune-caches.sh
