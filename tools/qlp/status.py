@@ -1,0 +1,125 @@
+"""One status issue per family and target: what the last run did and what needs a human.
+
+The issue stays open while something needs attention and closes itself when a run comes back clean.
+The repository owner is mentioned only when the set of problems changes, so a known problem does not
+notify again every night.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+
+from . import log
+from .layout import REPO_ROOT
+
+LABEL = ("status", "0e8a16", "Health of the nightly runs, one issue per family and target")
+MARK = re.compile(r"<!-- qlp-status ([0-9a-f]+) -->")
+SHOW = 30
+
+
+def _gh(*args: str) -> str:
+    r = subprocess.run(["gh", *args], cwd=REPO_ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {r.stderr.strip()[:300]}")
+    return r.stdout.strip()
+
+
+def _esc(text: str) -> str:
+    return text.replace("|", "\\|").replace("@", "&#64;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _link(res: dict, c: dict) -> str:
+    if c.get("url"):
+        return f"[{_esc(c.get('upstream_file') or res.get('source', 'upstream'))}]({c['url']})"
+    repo = res.get("repo", "").removesuffix(".git")
+    return f"[`{c['sha'][:12]}`]({repo}/commit/{c['sha']})" if repo.startswith("https://github.com/") else f"`{c['sha'][:12]}`"
+
+
+def problems_of(res: dict) -> list[str]:
+    out = []
+    if res.get("crashed"):
+        out.append(f"The run crashed: {res['crashed']}")
+    out += res.get("problems", [])
+    return out
+
+
+def fingerprint(res: dict) -> str:
+    """Changes when a problem or an item that needs a human appears or goes away, not when wording or counts move."""
+    keys = sorted(re.sub(r"\d+", "N", p) for p in problems_of(res))
+    keys += sorted(f"{c['status']}:{c['sha'][:12]}" for c in res.get("candidates", []) if c["status"] in ("conflict", "maybe"))
+    return hashlib.sha1("\n".join(keys).encode()).hexdigest()[:16]
+
+
+def render(res: dict, log_url: str | None, run_url: str | None, pr: str | None) -> str:
+    fam, tgt = res["family"], res["target"]
+    cands = res.get("candidates", [])
+    need = [c for c in cands if c["status"] in ("conflict", "maybe")]
+    pending = [c for c in cands if c["status"] == "pending"]
+    links = " · ".join(x for x in (f"[log]({log_url})" if log_url else "", f"[run]({run_url})" if run_url else "") if x)
+    when = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    out = [f"Last run {when}" + (f" · {links}" if links else "")]
+    if res.get("branch"):
+        out.append(f"Tracking {res.get('source', '')} `{res['branch']}` on `{res.get('base', '')}`.")
+    out.append(f"Pull request: {pr}" if pr else "Pull request: none open")
+    probs = problems_of(res)
+    out += ["", "**Problems**", ""] + ([f"- {_esc(p)}" for p in probs] if probs else ["None."])
+    if res.get("where"):
+        out += ["", "<details><summary>Where it crashed</summary>", "", "```", res["where"], "```", "", "</details>"]
+    if need:
+        out += ["", f"**{len(need)} {'item needs' if len(need) == 1 else 'items need'} your call**", "",
+                "Skip one for good in `decisions/" + fam + ".yaml`, or take it by hand.", "",
+                "| Upstream | Subject | Status | Why |", "|:--|:--|:--|:--|"]
+        out += [f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status']} | {_esc(c['reason'])} |" for c in need[:SHOW]]
+        if len(need) > SHOW:
+            out.append(f"| | | | and {len(need) - SHOW} more in the log |")
+    if pending:
+        out += ["", f"{len(pending)} {'commit waits' if len(pending) == 1 else 'commits wait'} for the AI, the next run picks them up."]
+    out += ["", f"<!-- qlp-status {fingerprint(res)} -->"]
+    return "\n".join(out) + "\n"
+
+
+def update(res: dict, log_url: str | None, pr: str | None) -> None:
+    fam, tgt = res["family"], res["target"]
+    title = f"Status: {fam}/{tgt}"
+    server, repo, run = (os.environ.get(k, "") for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
+    run_url = f"{server}/{repo}/actions/runs/{run}" if server and repo and run else None
+    text = render(res, log_url, run_url, pr)
+    attention = bool(problems_of(res) or any(c["status"] in ("conflict", "maybe") for c in res.get("candidates", [])))
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "")
+    _gh("label", "create", LABEL[0], "--color", LABEL[1], "--description", LABEL[2], "--force")
+    found = json.loads(_gh("issue", "list", "--label", LABEL[0], "--state", "all", "--limit", "50",
+                           "--json", "number,title,state,body") or "[]")
+    issue = next((i for i in found if i["title"] == title), None)
+    body_file = REPO_ROOT / ".cache" / f"status-{fam}-{tgt}.md"
+    body_file.parent.mkdir(parents=True, exist_ok=True)
+    body_file.write_text(text)
+    if issue is None:
+        if not attention:
+            log.ok(f"{title}: all clear")
+            return
+        url = _gh("issue", "create", "--title", title, "--label", LABEL[0], "--body-file", str(body_file))
+        if owner:
+            _gh("issue", "comment", url, "--body", f"@{owner} the nightly run needs a look, see above.")
+        log.ok(f"opened {url}")
+        return
+    num = str(issue["number"])
+    old = MARK.search(issue.get("body") or "")
+    _gh("issue", "edit", num, "--body-file", str(body_file))
+    if attention:
+        if issue["state"] != "OPEN":
+            _gh("issue", "reopen", num)
+        if not old or old.group(1) != fingerprint(res):
+            lead = f"@{owner} " if owner else ""
+            _gh("issue", "comment", num, "--body", f"{lead}something changed in the last run, the issue text is up to date.")
+        log.warn(f"{title}: needs a look (#{num})")
+    elif issue["state"] == "OPEN":
+        _gh("issue", "comment", num, "--body", "The last run came back clean, closing.")
+        _gh("issue", "close", num)
+        log.ok(f"{title}: all clear, closed #{num}")
+    else:
+        log.ok(f"{title}: all clear")
