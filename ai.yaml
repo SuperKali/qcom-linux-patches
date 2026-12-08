@@ -26,6 +26,8 @@ window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
 run_hours: 4.5                # later calls wait for the next night, so the AI window closes before the day
 review_tools: true            # the review greps and reads our tree and searches the vendor branch and mainline
 max_tool_turns: 8             # calls one review may spend on lookups
+web_tools: true               # web search and web reader through the Z.ai MCP servers, kernel.org excluded
+web_calls_per_run: 5          # per family and run, MCP calls have their own monthly quota
 parallel: 2              # calls in flight per family, 6 in flight with the 3 families together
 max_prompt_kb: 200
 timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes
