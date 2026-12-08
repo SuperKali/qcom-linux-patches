@@ -15,7 +15,7 @@ from .gitops import KERNEL_GIT
 
 BATCH = 10
 ESCALATE_TOKENS = 16000  # one commit at high: up to 7300 output tokens per commit on the first full run, room for twice that
-MAX_DIFF_LINES = 80
+MAX_DIFF_LINES = 200
 MAX_MESSAGE_LINES = 20
 TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
 

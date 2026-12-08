@@ -418,6 +418,24 @@ def test_review_diff_keeps_the_whole_function_when_it_fits(tmp_path):
     assert "\tx += 0;" in diff and "+\treturn x + 1;" in diff and "index " not in diff
 
 
+def test_review_adds_the_bodies_of_called_functions(tmp_path):
+    import subprocess as sp
+
+    from qlp import review as R
+
+    git = lambda *a: sp.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    (tmp_path / "drv").mkdir()
+    (tmp_path / "drv" / "helper.c").write_text("int helper_reset(int v)\n{\n\treturn v * 2;\n}\n")
+    (tmp_path / "drv" / "helper.h").write_text("static inline int helper_reset(int v)\n{\n\treturn 0;\n}\n")
+    (tmp_path / "drv" / "main.c").write_text("int run(int v)\n{\n\treturn v;\n}\n")
+    git("add", "."), git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    (tmp_path / "drv" / "main.c").write_text("int run(int v)\n{\n\treturn helper_reset(v);\n}\n")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "b")
+    out = R.callees(tmp_path, "HEAD", R.changed_lines(tmp_path, "HEAD"))
+    assert out.startswith("// drv/helper.c:1") and "return v * 2;" in out
+
+
 def test_pool_runs_jobs_in_parallel_and_stops_on_request():
     import threading
     import time

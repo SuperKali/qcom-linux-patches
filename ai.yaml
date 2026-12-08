@@ -24,10 +24,10 @@ max_calls_per_run: 66    # families run at the same time, 3 runs stay under max_
 max_calls_per_window: 200     # calls in the last window_hours, across runs
 window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
 parallel: 1              # calls in flight per family, the 3 families together keep 3 in flight
-max_prompt_kb: 60
+max_prompt_kb: 200
 timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes
-context_lines: 20
-context_lines_retry: 80
+context_lines: 40
+context_lines_retry: 200
 max_output_tokens:  # includes the reasoning tokens
   triage: 16000
   review: 16000

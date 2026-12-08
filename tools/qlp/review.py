@@ -7,6 +7,7 @@ review_escalate. A second look that fails keeps the first verdict.
 from __future__ import annotations
 
 import hashlib
+import re
 import json
 import subprocess
 from pathlib import Path
@@ -19,7 +20,16 @@ from .ai.tasks import Task
 MIN_TOKENS = 16000    # one patch at high, reasoning included
 SECOND_TOKENS = 24000
 FALLBACK = "low"     # effort for patches whose reply ran out of tokens, low answered 5 commits in 388 tokens in the probe
-MAX_DIFF_LINES = 400
+MAX_DIFF_LINES = 1200
+MAX_CALLEE_LINES = 800   # definitions of the functions the patch calls, taken from our tree
+MAX_FUNC_LINES = 120
+COMMON = {"if", "for", "while", "switch", "return", "sizeof", "defined", "likely", "unlikely", "WARN_ON", "BUG_ON",
+          "kfree", "kzalloc", "kmalloc", "devm_kzalloc", "mutex_lock", "mutex_unlock", "spin_lock", "spin_unlock",
+          "spin_lock_irqsave", "spin_unlock_irqrestore", "dev_err", "dev_warn", "dev_info", "dev_dbg", "pr_err",
+          "pr_warn", "pr_info", "pr_debug", "memset", "memcpy", "min", "max", "ARRAY_SIZE", "container_of",
+          "IS_ERR", "PTR_ERR", "ERR_PTR", "readl", "writel", "readl_relaxed", "writel_relaxed", "BIT", "GENMASK",
+          "FIELD_GET", "FIELD_PREP", "EXPORT_SYMBOL", "EXPORT_SYMBOL_GPL", "DRM_DEBUG", "DRM_ERROR", "DPU_DEBUG"}
+CALL = re.compile(r"\b([A-Za-z_]\w{3,})\s*\(")
 STYLE = {"ok": "green", "concern": "yellow", "block": "bold red"}
 
 
@@ -32,6 +42,45 @@ def changed_lines(work: Path, local: str) -> str:
             return "\n".join(keep)
     extra = len(keep) - MAX_DIFF_LINES
     return "\n".join(keep[:MAX_DIFF_LINES]) + f"\n... {extra} more lines"
+
+
+def callees(work: Path, local: str, diff: str) -> str:
+    """Bodies of the functions the patch calls but does not show, from our tree, near the touched files."""
+    files = subprocess.run(["git", "show", "--format=", "--name-only", local], cwd=work, capture_output=True, text=True).stdout.split()
+    scope = sorted({str(Path(f).parent.parent if Path(f).parent.name not in ("", ".") else Path(f).parent) for f in files if f.endswith((".c", ".h"))})
+    names: list[str] = []
+    for line in diff.splitlines():
+        if line.startswith(("+", "-", " ")):
+            names += [n for n in CALL.findall(line) if n not in COMMON and n not in names]
+    names = [n for n in names if not re.search(rf"^[ +-]?[A-Za-z].*\b{n}\s*\([^;]*$", diff, re.M)][:60]
+    if not scope or not names:
+        return ""
+    grep = subprocess.run(["git", "grep", "-n", "-E", rf"^[A-Za-z].*[ *]({'|'.join(names)})\(", "--", *scope, "include/",
+                           ":(exclude,glob)include/linux/*.h", ":(exclude,glob)include/asm-generic/**"],
+                          cwd=work, capture_output=True, text=True).stdout.splitlines()
+    found: dict[str, list[tuple[str, int]]] = {}
+    for hit in grep:
+        path, num, text = hit.split(":", 2)
+        if text.rstrip().endswith((";", ",")):
+            continue
+        name = next((n for n in names if re.search(rf"[ *]{n}\(", text)), None)
+        if name:
+            found.setdefault(name, []).append((path, int(num)))
+    out, used = [], 0
+    for name in names:
+        hits = found.get(name, [])
+        if len(hits) > 1:  # an inline stub in a header next to the real body: keep the .c one
+            hits = [h for h in hits if h[0].endswith(".c")]
+        if len(hits) != 1:
+            continue
+        path, num = hits[0]
+        lines = (work / path).read_text(errors="replace").splitlines()[num - 1:]
+        end = next((i for i, l in enumerate(lines[:MAX_FUNC_LINES]) if l.startswith("}")), None)
+        if end is None or used + end + 2 > MAX_CALLEE_LINES:
+            continue
+        out.append(f"// {path}:{num}\n" + "\n".join(lines[:end + 1]))
+        used += end + 2
+    return "\n\n".join(out)
 
 
 def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str) -> Path:
@@ -131,6 +180,9 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     todo, again = [], []
     for c, local in applied:
         diff = changed_lines(work, local)
+        ctx_src = callees(work, local, diff)
+        if ctx_src:
+            diff += "\n\n=== called functions as they are in our tree, not changed by this patch ===\n" + ctx_src
         p1, p2 = _cache(state, cfg, first, c.subject, diff), _cache(state, cfg, second, c.subject, diff)
         if second != "off" and p2.exists():
             out[c.sha] = json.loads(p2.read_text())
