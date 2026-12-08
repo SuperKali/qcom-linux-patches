@@ -324,11 +324,14 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     fam = load_family(family)
     tconf = fam["targets"][target]
     source = next((s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir")), None)
-    if source is None:
-        raise NoSource(f"{family}/{target} has no vendor-branch or patch-dir source to track")
     rng = None
     lock = yaml.safe_load((REPO_ROOT / "families" / family / "armbian.lock.yaml").read_text())["targets"][target]
     ensure_cache()
+    if source is None:
+        bumps = [s for s in tconf["sources"] if s["kind"] == "base-bump" and s.get("branch_pattern")]
+        if not bumps:
+            raise NoSource(f"{family}/{target} has no vendor-branch or patch-dir source to track")
+        return vendor_base(family, target, bumps[0], lock)
 
     if source["kind"] == "patch-dir":
         with log.group(f"Apply the {source['id']} patch folder on the release it targets"):
@@ -665,6 +668,32 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
 
 ROUNDS = 6
+
+
+def vendor_base(family: str, target: str, source: dict, lock: dict) -> TrackResult:
+    """A vendor kernel target (radxa linux-7.0.N): nothing to backport, but a newer vendor branch is checked
+    like a stable bump, so the status issue says what moving to it would drop or break."""
+    branch, tip = newest_branch(source["repo"], source["branch_pattern"])
+    ours = lock["KERNELBRANCH"].partition(":")[2]
+    res = TrackResult(family, target, source["id"], source["repo"], branch, tip, lock["KERNELBRANCH"])
+    res.notes += watch.vendor(source, ours)  # the vendor kernel stays on an older series on purpose
+    if _version_key(branch) <= _version_key(ours):
+        log.ok(f"{source['repo']} {branch} is the branch we use")
+        return res
+    with log.group(f"Apply our series on {branch}"):
+        sha = fetch_base(source["repo"], f"branch:{branch}")
+        wt = worktree(f"bump-{family}-{target}", sha)
+        archive = target_dir(family, target) / "archive"
+        applied = apply_series(family, target, wt, archive)
+        drop, rebase = bump.classify(wt, archive, applied.failed)
+        fuzz = sum(1 for t in applied.problems.values() if "needs_rebase" in t)
+    text = (f"{source['id']} has {branch}, we use {ours}: {applied.applied - fuzz} of {applied.total} patches apply cleanly"
+            + (f", {fuzz} with fuzz" if fuzz else "")
+            + (f", {len(drop)} already there and can be dropped: {', '.join(drop)}" if drop else "")
+            + (f", {len(rebase)} need a rebase: {', '.join(rebase)}" if rebase else ""))
+    res.notes.append(text)
+    log.info(text)
+    return res
 
 
 def _overlay_target(tdir: Path) -> str:
