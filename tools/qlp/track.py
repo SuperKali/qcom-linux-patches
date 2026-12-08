@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import compare, filetree, patchdir
+from . import compare, filetree, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -83,6 +83,7 @@ class TrackResult:
     build_seconds: float = 0.0
     extra_files: list[str] = field(default_factory=list)  # repo files the PR carries besides the patches
     problems: list[str] = field(default_factory=list)     # what went wrong this run, for the status issue
+    notes: list[str] = field(default_factory=list)        # worth knowing, does not keep the status issue open
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -355,6 +356,17 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                       merges=[m[:12] for m in merges])
     for m in merges:
         log.warn(f"merge {m[:12]} in {branch}: changes made inside merges are not tracked", title=f"{family}/{target}")
+    try:  # versions moving under the fixed patterns of family.yaml
+        probs, notes = watch.stable(lock["KERNELBRANCH"])
+        probs += watch.vendor(source, branch) if source["kind"] == "vendor-branch" else []
+        notes += watch.rocknix(rng.release, lock["KERNELBRANCH"]) if rng else []
+        for text in probs:
+            _problem(res, text)
+        for text in notes:
+            res.notes.append(text)
+            log.info(text)
+    except Exception as e:
+        log.warn(f"version check failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
 
     with log.group(f"Build our series on {lock['KERNELBRANCH']}"):
         base_sha = fetch_base(lock.get("KERNELSOURCE"), lock["KERNELBRANCH"])

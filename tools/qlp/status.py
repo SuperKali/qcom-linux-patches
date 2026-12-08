@@ -79,6 +79,8 @@ def render(res: dict, log_url: str | None, run_url: str | None, pr: str | None) 
         out += [f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status']} | {_esc(c['reason'])} |" for c in need[:SHOW]]
         if len(need) > SHOW:
             out.append(f"| | | | and {len(need) - SHOW} more in the log |")
+    if res.get("notes"):
+        out += ["", "**Notes**", ""] + [f"- {_esc(n)}" for n in res["notes"]]
     if pending:
         out += ["", f"{len(pending)} {'commit waits' if len(pending) == 1 else 'commits wait'} for the AI, the next run picks them up."]
     out += ["", f"<!-- qlp-status {fingerprint(res)} -->"]

@@ -108,3 +108,18 @@ def test_reconcile_merge_keeps_both_sides_and_flags_overlap():
     base = b"a\nb\nc\nd\ne\nf\ng\n"
     assert _merge(b"a\nB\nc\nd\ne\nf\ng\n", base, b"a\nb\nc\nd\ne\nf\nG\n") == b"a\nB\nc\nd\ne\nf\nG\n"
     assert _merge(b"a\nX\nc\nd\ne\nf\ng\n", base, b"a\nY\nc\nd\ne\nf\ng\n") is None
+
+
+def test_watch_sees_newer_stable_major_and_vendor_branches():
+    from qlp import watch
+
+    assert watch.any_version(r"^linux-7\.3\.\d+$") == r"^linux-\d+\.\d+\.\d+$"
+    assert watch.any_version(r"^qcom-v7\.3\.\d+-arduino$") == r"^qcom-v\d+\.\d+\.\d+-arduino$"
+    probs, notes = watch.stable("tag:v7.3.1", ["v7.3", "v7.3.1", "v7.3.8", "v7.4-rc6", "v7.2.20"])
+    assert probs == [] and "v7.3.8" in notes[0] and "7 releases behind" in notes[0]
+    probs, _ = watch.stable("branch:linux-7.3.y", ["v7.3.8", "v7.4", "v7.4.1"])
+    assert "Linux 7.4 is released" in probs[0]
+    src = {"id": "radxa", "repo": "x", "branch_pattern": r"^linux-7\.3\.\d+$"}
+    assert watch.vendor(src, "linux-7.3.6", ["linux-7.3.6", "linux-7.0.11"]) == []
+    assert "linux-7.4.2" in watch.vendor(src, "linux-7.3.6", ["linux-7.3.6", "linux-7.4.2"])[0]
+    assert watch.rocknix("7.2", "tag:v7.3.7") and not watch.rocknix("7.3.2", "tag:v7.3.7")
