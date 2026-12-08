@@ -12,6 +12,9 @@ jobs:
   track:
     name: Track ${{ matrix.family }}/${{ matrix.target }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write  # the status issue, written with the job token so the App needs no issues permission
     timeout-minutes: 330
     concurrency:
       group: track-${{ matrix.family }}-${{ matrix.target }}
@@ -105,6 +108,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}  # read only: public API reads and rate limits, nothing is written here
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
           QLP_BUILD_USER: qlpbuild
+          QLP_USAGE_ID: ${{ matrix.family }}-${{ matrix.target }}  # AI calls land in this job's usage folder
         run: ./qlp track --family ${{ matrix.family }} --target ${{ matrix.target }} --json "$RUNNER_TEMP/track.json"
 
       - name: Take back the compiler cache
@@ -145,6 +149,7 @@ jobs:
         run: ./qlp paste "$QLP_LOG_FILE" --title "track ${{ matrix.family }}/${{ matrix.target }}"
 
       - name: Get a bot token  # minted only now, the steps that run third-party code never hold it
+        if: ${{ !cancelled() }}  # a crashed run still updates its status issue
         id: app_pr
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -152,10 +157,13 @@ jobs:
           private-key: ${{ secrets.QLP_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-          permission-issues: write
 
-      - name: Open or update the pull request
+      - name: Open or update the pull request and the status issue
+        if: ${{ !cancelled() }}
         env:
+          QLP_FAMILY: ${{ matrix.family }}
+          QLP_TARGET: ${{ matrix.target }}
+          QLP_STATUS_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ steps.app_pr.outputs.token }}
           SLUG: ${{ steps.app_pr.outputs.app-slug }}
         run: |

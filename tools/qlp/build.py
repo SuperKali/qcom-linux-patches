@@ -48,13 +48,17 @@ def clean_env(extra: dict | None = None) -> dict:
     return {k: v for k, v in env.items() if not SECRET_NAME.search(k)}
 
 
-def make_cmd(*args: str, env: dict | None = None) -> list[str]:
-    """make with args, run as QLP_BUILD_USER through sudo with only env when that is set."""
+def untrusted_cmd(*argv: str, env: dict | None = None) -> list[str]:
+    """A program built from or driven by third-party trees, run as QLP_BUILD_USER with only env when that is set."""
     user = build_user()
     if not user:
-        return ["make", *args]
+        return list(argv)
     env = clean_env() if env is None else env
-    return ["sudo", "-n", "-u", user, "-H", "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()), "make", *args]
+    return ["sudo", "-n", "-u", user, "-H", "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
+
+
+def make_cmd(*args: str, env: dict | None = None) -> list[str]:
+    return untrusted_cmd("make", *args, env=env)
 
 
 def _env(work: Path) -> dict:

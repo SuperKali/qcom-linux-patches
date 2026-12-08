@@ -52,7 +52,6 @@ jobs:
           private-key: ${{ secrets.QLP_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-          permission-issues: write
 
       - name: Open or update the report pull request
         env:

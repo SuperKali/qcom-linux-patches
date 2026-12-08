@@ -33,7 +33,8 @@ def build_dtb(work: Path, dtb: str) -> Path | None:
 def enabled_nodes(work: Path, dtb_path: Path) -> list[tuple[str, list[str]]]:
     """(node path, compatibles) for every node that is enabled, with all its parents enabled."""
     dtc = work / "scripts/dtc/dtc"
-    text = subprocess.run([str(dtc), "-q", "-I", "dtb", "-O", "dts", str(dtb_path)], capture_output=True, text=True).stdout
+    text = subprocess.run(build.untrusted_cmd(str(dtc), "-q", "-I", "dtb", "-O", "dts", str(dtb_path)), env=build.clean_env(),
+                          capture_output=True, text=True).stdout  # dtc is built from the tree, so it is third-party code
     stack: list[dict] = []
     out: list[tuple[str, list[str]]] = []
     for line in text.splitlines():

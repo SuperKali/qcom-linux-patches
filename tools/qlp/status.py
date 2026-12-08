@@ -23,7 +23,9 @@ SHOW = 30
 
 
 def _gh(*args: str) -> str:
-    r = subprocess.run(["gh", *args], cwd=REPO_ROOT, capture_output=True, text=True)
+    token = os.environ.get("QLP_STATUS_TOKEN")
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    r = subprocess.run(["gh", *args], cwd=REPO_ROOT, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:2])}: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
