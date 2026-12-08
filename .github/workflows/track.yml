@@ -3,7 +3,7 @@ name: Track
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "17 23 * * *"  # 00:17 in Italy, the 5 hour AI window closes before the working day
 
 permissions:
   contents: read
