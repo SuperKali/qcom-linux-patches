@@ -3,10 +3,11 @@ name: AI probe
 on:
   workflow_dispatch:
     inputs:
-      tools:
-        description: check the review tools instead of the reasoning settings
-        type: boolean
-        default: false
+      check:
+        description: what to check
+        type: choice
+        options: [reasoning, tools, mcp]
+        default: reasoning
 
 permissions:
   contents: read
@@ -24,5 +25,5 @@ jobs:
       - name: Compare reasoning settings
         env:
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
-          TOOLS: ${{ inputs.tools && '--tools' || '' }}
-        run: ./qlp ai-probe $TOOLS
+          CHECK: ${{ inputs.check }}
+        run: ./qlp ai-probe $([ "$CHECK" = reasoning ] || echo "--$CHECK")

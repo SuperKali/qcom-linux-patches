@@ -149,6 +149,11 @@ def cmd_ai_probe(a: argparse.Namespace) -> int:
     if not cfg.api_key:
         log.error(f"{cfg.api_key_env} is not set")
         return 1
+    if a.mcp:
+        from .aiprobe import run_mcp
+        from .layout import REPO_ROOT
+
+        return run_mcp(cfg, REPO_ROOT)
     if a.tools:
         from .aiprobe import run_tools
         from .layout import REPO_ROOT
@@ -307,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
     sp = sub.add_parser("ai-probe", help="Send one fixed assessment batch with several reasoning settings and compare the cost.")
     sp.add_argument("--tools", action="store_true", help="check a multi-turn call with the review tools instead")
+    sp.add_argument("--mcp", action="store_true", help="check the web search and web reader MCP servers instead")
     sp.set_defaults(fn=cmd_ai_probe)
 
     sp = sub.add_parser("track", help="Find vendor commits our series is missing and backport them.")

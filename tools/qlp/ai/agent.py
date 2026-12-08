@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -17,6 +18,7 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from . import mcp
 from .config import AIConfig
 from .providers import Deferred, ProviderError, Reply, _post, _usage
 
@@ -65,13 +67,67 @@ def _github(path: str, params: dict | None = None) -> dict:
             return json.loads(r.read())
 
 
-class Toolbox:
-    """Read-only access to one git work tree."""
+BLOCKED_HOSTS = ("kernel.org",)  # lore and git.kernel.org sit behind Anubis, we do not fetch around it
+_WEB: dict[str, tuple[mcp.Server, dict]] = {}  # our tool name -> (server, MCP tool spec), filled once per run
+_WEB_LOCK = threading.Lock()
+_WEB_STATE = {"ready": False, "used": 0}
 
-    def __init__(self, work: Path, vendor_range: str = ""):
+
+def web_tools(cfg: AIConfig) -> dict[str, tuple[mcp.Server, dict]]:
+    """Connect once to the configured MCP servers. A server that fails is left out, the review goes on without it."""
+    with _WEB_LOCK:
+        if _WEB_STATE["ready"] or not cfg.web_tools or not cfg.api_key:
+            return _WEB
+        _WEB_STATE["ready"] = True
+        for ours, (url, remote) in {"web_search": (cfg.mcp_web_search, "webSearchPrime"),
+                                    "web_read": (cfg.mcp_web_reader, "webReader")}.items():
+            if not url:
+                continue
+            try:
+                server = mcp.Server(url, cfg.api_key)
+                tools = server.connect()
+                spec = tools.get(remote) or next(iter(tools.values()), None)
+                if spec:
+                    _WEB[ours] = (server, spec)
+            except mcp.MCPError:
+                pass
+        return _WEB
+
+
+class Toolbox:
+    """Read-only access to one git work tree, plus the web tools when the config turns them on."""
+
+    def __init__(self, work: Path, vendor_range: str = "", web: dict | None = None, web_limit: int = 0):
         self.work = work.resolve()
         self.vendor_range = vendor_range  # base..tip of the vendor branch, empty when unknown
+        self.web = web or {}
+        self.web_limit = web_limit       # web calls allowed for the whole run, shared by every toolbox
         self.log: list[str] = []
+
+    def specs(self) -> list[dict]:
+        extra = []
+        for ours, (_, spec) in self.web.items():
+            hint = (" Pages on kernel.org (lore, git.kernel.org) cannot be read, use mainline_commits instead."
+                    if ours == "web_read" else " Use it for what our tree and mainline cannot answer, such as a mailing list "
+                    "discussion, a newer revision of a series, a datasheet or another distribution's patch.")
+            extra.append({"name": ours, "description": (spec.get("description") or ours)[:400] + hint,
+                          "input_schema": spec.get("inputSchema") or {"type": "object", "properties": {}}})
+        return TOOLS + extra
+
+    def _web_call(self, ours: str, args: dict) -> str:
+        server, spec = self.web[ours]
+        text = json.dumps(args).lower()
+        if ours == "web_read" and any(h in text for h in BLOCKED_HOSTS):
+            return "kernel.org pages are not read by this tool, use mainline_commits or mainline_commit"
+        with _WEB_LOCK:
+            if _WEB_STATE["used"] >= self.web_limit:
+                return "no web calls left in this run"
+            _WEB_STATE["used"] += 1
+        try:
+            out = server.call(spec["name"], args)
+        except mcp.MCPError as e:
+            return f"web tool failed: {e}"
+        return out[:6000] + ("\n... cut" if len(out) > 6000 else "")
 
     def _path(self, rel: str) -> Path | None:
         rel = (rel or "").strip().lstrip("/")
@@ -83,6 +139,10 @@ class Toolbox:
         return p if p.exists() else None
 
     def run(self, name: str, args: dict) -> str:
+        if name in self.web:
+            out = self._web_call(name, args)
+            self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:120])
+            return out
         try:
             out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("pattern", "path", "start", "lines", "name", "query", "sha")})
         except (TypeError, AttributeError):
@@ -182,7 +242,7 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
         if stop:
             raise Deferred(stop)
         body = {"model": model, "max_tokens": max_tokens, "system": [{"type": "text", "text": system}],
-                "messages": messages, "tools": TOOLS}
+                "messages": messages, "tools": tools.specs()}
         if effort and effort != "default":
             body["output_config"] = {"effort": effort}
         if thinking == "disabled":

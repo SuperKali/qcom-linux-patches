@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import ailog, log
 from .ai import harness, pool
-from .ai.agent import Toolbox
+from .ai.agent import Toolbox, web_tools
 from .ai.config import AIConfig
 from .ai.tasks import Task
 
@@ -100,7 +100,8 @@ def _recheck(item: dict, cfg: AIConfig) -> bool:
 
 TOOLS_ON = ("You can look things up before answering: `definition` gives the body of a function, macro or struct in our tree, "
             "`grep` and `read` search and open files in our tree with the whole batch applied, `vendor_commits` searches the "
-            "vendor branch messages, `mainline_commits` and `mainline_commit` search mainline Linux. Look up what you would "
+            "vendor branch messages, `mainline_commits` and `mainline_commit` search mainline Linux, and `web_search` and `web_read`, when present, "
+            "search the web. Look up what you would "
             "otherwise ask the maintainer to check, then answer. A few lookups are usually enough.")
 TOOLS_OFF = "No lookup tools in this call. Judge from the diff and the called functions shown."
 
@@ -132,7 +133,8 @@ def _one(job: tuple, ctx: tuple, effort: str, key: str, max_tokens: int, fallbac
     name, entry = job
     family, base, profile, built, cfg, state, work, vrange = ctx
     retry = bool(fallback) and effort != fallback
-    tools = Toolbox(work, vrange) if cfg.review_tools and cfg.api == "anthropic" else None
+    tools = (Toolbox(work, vrange, web_tools(cfg), cfg.web_calls_per_run)
+             if cfg.review_tools and cfg.api == "anthropic" else None)
     res = _ask(name, key, [entry], family, base, profile, built, cfg, state, effort, max_tokens,
                f"[magenta]again at {fallback}[/]" if retry else "[red]no answer[/]", tools=tools)
     level = effort

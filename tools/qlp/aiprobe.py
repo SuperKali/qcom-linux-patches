@@ -99,3 +99,39 @@ def run_tools(cfg: AIConfig, work) -> dict:
         row["status"] = str(e)[:200]
     row["seconds"] = round(time.monotonic() - start)
     return row
+
+
+def run_mcp(cfg: AIConfig, work) -> int:
+    """List the MCP tools with their schemas, try each once, then one agent call that needs the web."""
+    from .ai import agent, mcp
+
+    ok = True
+    for label, url in (("web search", cfg.mcp_web_search), ("web reader", cfg.mcp_web_reader)):
+        try:
+            server = mcp.Server(url, cfg.api_key)
+            tools = server.connect()
+            for name, spec in tools.items():
+                log.info(f"{label}: tool {name} schema {json.dumps(spec.get('inputSchema'))[:400]}")
+        except mcp.MCPError as e:
+            log.error(f"{label}: {e}")
+            ok = False
+    cfg.web_tools = True
+    web = agent.web_tools(cfg)
+    log.info(f"web tools ready: {', '.join(web) or 'none'}")
+    box = agent.Toolbox(work, web=web, web_limit=6)
+    system = ("You answer questions about Linux kernel patches. Use the tools, never guess. "
+              "Reply with one JSON object only: {\"answer\": string, \"sources\": [string]}.")
+    prompt = ("ROCKNIX carries kernel patches for the SM8750 (Snapdragon 8 Elite) handhelds. Find where they keep them "
+              "and name two patches that touch the display. Use web_search, then web_read if needed.")
+    start = time.monotonic()
+    try:
+        reply = agent.complete(cfg, system, prompt, tools=box, max_turns=6, allow=lambda n: None, max_tokens=8000,
+                               model=cfg.model_for("review"), effort="high")
+        log.info(f"agent: {reply.calls} turns, {reply.usage.get('output', 0)} output tokens, {round(time.monotonic() - start)} s")
+        log.info(f"lookups: {', '.join(reply.tool_log) or 'none'}")
+        log.info(f"answer: {reply.text.strip()[:600]}")
+        ok = ok and any(l.startswith("web_") for l in reply.tool_log)
+    except providers.ProviderError as e:
+        log.error(f"agent: {e}")
+        ok = False
+    return 0 if ok else 1
