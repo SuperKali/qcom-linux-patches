@@ -21,7 +21,9 @@ from .layout import REPO_ROOT
 CACHE = REPO_ROOT / ".cache" / "patchdir"
 FILE_TRAILER = "ROCKNIX-file"
 IDENTITY = {"GIT_AUTHOR_NAME": "ROCKNIX", "GIT_AUTHOR_EMAIL": "noreply@rocknix.org",
-            "GIT_COMMITTER_NAME": "qlp", "GIT_COMMITTER_EMAIL": "qlp@localhost"}
+            "GIT_COMMITTER_NAME": "qlp", "GIT_COMMITTER_EMAIL": "qlp@localhost",
+            "GIT_AUTHOR_DATE": "2000-01-01T00:00:00+0000", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00+0000"}
+# fixed dates and messages keep the synthetic shas equal between runs, so caches and decisions keep matching
 
 
 @dataclass
@@ -33,6 +35,7 @@ class PatchRange:
     release: str              # kernel.org tag the folder targets
     files: dict[str, str] = field(default_factory=dict)      # local sha -> file name
     urls: dict[str, str] = field(default_factory=dict)       # local sha -> link to the file upstream
+    file_urls: dict[str, str] = field(default_factory=dict)  # file name -> link to the file upstream
     failed: dict[str, str] = field(default_factory=dict)     # file name -> why it does not apply
     shared_failed: list[str] = field(default_factory=list)
 
@@ -107,7 +110,7 @@ def _apply(work: Path, patch: Path) -> str:
     return (lines[0] if lines else "patch failed").strip()[:160]
 
 
-def _message(patch: Path) -> tuple[str, str, str, str]:
+def _message(patch: Path) -> tuple[str, str, str, str, str]:
     """Subject, body, author name, author email from the mail headers, or from the file name when there are none."""
     r = subprocess.run(["git", "mailinfo", os.devnull, os.devnull], input=patch.read_bytes(), capture_output=True)
     info = dict(l.split(": ", 1) for l in r.stdout.decode(errors="replace").splitlines() if ": " in l)
@@ -118,7 +121,7 @@ def _message(patch: Path) -> tuple[str, str, str, str]:
     text = patch.read_text(errors="replace")
     head = text.split("\n---\n", 1)[0] if "\n---\n" in text else ""
     body = head.split("\n\n", 1)[1].strip() if "\n\n" in head and info.get("Subject") else ""
-    return subject, body, info.get("Author", "").strip(), info.get("Email", "").strip()
+    return subject, body, info.get("Author", "").strip(), info.get("Email", "").strip(), info.get("Date", "").strip()
 
 
 def build(source: dict, family: str) -> PatchRange:
@@ -140,16 +143,18 @@ def build(source: dict, family: str) -> PatchRange:
     shared_failed = []
     for folder in shared:
         for p in sorted((checkout / folder.replace("{version}", ".".join(version.split(".")[:2]))).glob("*.patch")):
-            if _apply(work, p):
+            if _apply(work, p):  # a failed patch resets to HEAD, so each applied one is committed first
                 shared_failed.append(p.name)
-    if git("status", "--porcelain", cwd=work):
-        subprocess.run(["git", "commit", "-q", "--no-verify", "-m", f"{source['id']} shared patches"], cwd=work, check=True, env=env)
+            elif git("status", "--porcelain", cwd=work):
+                subprocess.run(["git", "commit", "-q", "--no-verify", "-m", f"{source['id']} shared: {p.name}"], cwd=work,
+                               check=True, env=env)
     base = git("rev-parse", "HEAD", cwd=work)
     rng = PatchRange(base=base, tip=base, label=f"{source.get('ref', 'main')}@{commit[:10]} on {tag}", commit=commit,
                      release=tag, shared_failed=shared_failed)
     web = source["repo"].removesuffix(".git")
     for p in sorted((checkout / path).glob("*.patch")):
         url = f"{web}/blob/{commit}/{path}/{p.name}"
+        rng.file_urls[p.name] = url
         why = _apply(work, p)
         if why:
             rng.failed[p.name] = why
@@ -157,9 +162,12 @@ def build(source: dict, family: str) -> PatchRange:
         if not git("status", "--porcelain", cwd=work):
             rng.failed[p.name] = f"changes nothing on {tag}"
             continue
-        subject, body, name, email = _message(p)
-        msg = "\n\n".join(x for x in (subject, body, f"Link: {url}\n{FILE_TRAILER}: {p.name}") if x)
+        subject, body, name, email, date = _message(p)
+        stable = f"{web}/blob/{source.get('ref', 'main')}/{path}/{p.name}"  # no commit in the message, see IDENTITY
+        msg = "\n\n".join(x for x in (subject, body, f"Link: {stable}\n{FILE_TRAILER}: {p.name}") if x)
         e = {**env, **({"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email} if name and email else {})}
+        if date:
+            e["GIT_AUTHOR_DATE"] = date
         subprocess.run(["git", "commit", "-q", "--no-verify", "-F", "-"], input=msg, text=True, cwd=work, check=True, env=e)
         sha = git("rev-parse", "HEAD", cwd=work)
         rng.files[sha], rng.urls[sha] = p.name, url
