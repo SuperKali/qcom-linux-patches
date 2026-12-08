@@ -1,0 +1,24 @@
+# Upstream versions our copies of followed files are based on. Updated by the tracker with each PR.
+radxa-overlays/edge:
+  sc8280xp-i2c18.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-i2c20.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-i2c4.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-i2c5.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-i2c8.dtso: d77f03a85545afa4b4e51aced0e7113bbc78b7ea
+  sc8280xp-i2c9.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-radxa-dragon-q8b-fpc-pcie.dtso: cce9ab65090d31978ab4e03b34f0e32a02b4807d
+  sc8280xp-radxa-dragon-q8b-spi18-enc28j60.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-radxa-dragon-q8b-spi20-enc28j60.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-radxa-dragon-q8b-spi4-enc28j60.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-radxa-dragon-q8b-spi9-enc28j60.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-spi18-spidev.dtso: 522b6c296c18fd6e841273672a0015495bd10f3c
+  sc8280xp-spi20-spidev.dtso: 522b6c296c18fd6e841273672a0015495bd10f3c
+  sc8280xp-spi4-spidev.dtso: 522b6c296c18fd6e841273672a0015495bd10f3c
+  sc8280xp-spi9-spidev.dtso: 522b6c296c18fd6e841273672a0015495bd10f3c
+  sc8280xp-uart18.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-uart20.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-uart4.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-uart6.dtso: 863ff5a0768755a7d0a7b3197729a14f05398986
+  sc8280xp-uart9.dtso: 9569bdd8404017fe446d2fa31a1644076380f797
+  sc8280xp-usb0-peripheral.dtso: 1b68eefccf977f18c011c00c6ede52bf58ab08e9
+  sc8280xp-usb1-peripheral.dtso: 1b68eefccf977f18c011c00c6ede52bf58ab08e9
