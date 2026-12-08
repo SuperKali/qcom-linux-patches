@@ -1,0 +1,29 @@
+name: Health
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "29 6 * * 3"
+
+permissions: {}
+
+concurrency:
+  group: health
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    name: Keep the schedules enabled
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write  # enable workflows
+    steps:
+      - name: Re-enable the scheduled workflows  # GitHub disables schedules after 60 days without repo activity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in track.yml access.yml health.yml; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable"
+            echo "Enabled $wf"
+          done
