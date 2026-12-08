@@ -530,6 +530,10 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 log.info(f"{sha[:12]} {subject}: fixes {patch}")
             res.candidates[:0] = front
             log.ok(f"{len(front)} mainline {'fix' if len(front) == 1 else 'fixes'} for our patches")
+            up = fixes.landed(family, target, norm_subject)
+            if up:
+                res.notes.append(f"{len(up)} of our patches are in mainline after v{mm} and go away with the next major: "
+                                 f"{', '.join(up)}")
     except Exception as e:
         log.warn(f"mainline fixes scan failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
 

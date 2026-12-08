@@ -73,3 +73,10 @@ def fetch(sha: str) -> bool:
     if r.returncode != 0:
         log.warn(f"could not fetch mainline {sha[:12]}: {r.stderr.strip()[:200]}")
     return r.returncode == 0
+
+
+def landed(family: str, target: str, norm) -> list[str]:
+    """Our patches whose subject is a mainline commit after our release: they go away with the next major."""
+    subjects, _ = our_patches(family, target, norm)
+    mainline = {norm(s) for s in git("log", "--format=%s", "master", cwd=CLONE).splitlines()}
+    return sorted({f for s, f in subjects.items() if s in mainline})
