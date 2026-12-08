@@ -1,0 +1,3 @@
+# Kernel base this repo moved to ahead of armbian/build, written by the bump pull requests.
+# Set the same KERNELBRANCH in the Armbian family conf when exporting.
+edge: tag:v7.3.8
