@@ -15,7 +15,7 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 <!-- boards:start -->
 | SoC | Boards | Branch | Base | Patches | Overlays |
 |:--|:--|:--|:--|--:|--:|
-| **qcs6490** | Radxa Dragon Q6A | edge | `v7.3.1` | 120 | 37 |
+| **qcs6490** | Radxa Dragon Q6A | edge | `v7.3.1` | 160 | 37 |
 |  |  | vendor | `linux-7.0.11` (radxa/kernel) | 5 | 37 |
 | **qrb2210** | Arduino UNO Q | edge | `v7.3.1` | 49 | - |
 |  |  | u-boot | `qcom-mainline` (arduino/u-boot) | 2 | - |
