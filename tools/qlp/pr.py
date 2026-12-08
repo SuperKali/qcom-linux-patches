@@ -80,12 +80,9 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
     return "\n".join(out) + "\n"
 
 
-CREDENTIALS = re.compile(r"(https?://)[^/@\s]+@")
 
 
-def _hide(text: str) -> str:
-    """Drop credentials from URLs before anything reaches the log."""
-    return CREDENTIALS.sub(r"\1***@", text)
+_hide = log.hide
 
 
 def _git(*args: str, env: dict | None = None) -> str:

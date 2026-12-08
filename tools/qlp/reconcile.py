@@ -19,7 +19,9 @@ import yaml
 from . import log
 from .armbian import ArmbianRepo
 from .importer import LOCK_NAME, _repo_files, _write, load_lock, resolve_lock
+from .labels import labels_for
 from .layout import FAMILIES_DIR, REPO_ROOT, mirrors_for
+from .pr import SOB, _from_main, _gh, _git, _snapshot, _staged
 
 
 @dataclass
@@ -175,9 +177,6 @@ def body(results: list[FamilyResult]) -> str:
 
 def open_pr(results: list[FamilyResult], push_url: str) -> str:
     """One rolling PR for every family, branch bot/armbian-import."""
-    from .labels import labels_for
-    from .pr import SOB, _gh, _git, _on_latest_main, _staged
-
     branch = "bot/armbian-import"
     existing = _gh("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number")
     changed = [r for r in results if r.changes or r.facts]
@@ -189,7 +188,9 @@ def open_pr(results: list[FamilyResult], push_url: str) -> str:
     touched = [p for r in changed for p in apply(r)]
     keep = [p for p in touched if p.exists()]
     gone = [p for p in touched if not p.exists()]
-    _on_latest_main(branch, push_url, keep)
+    saved = _snapshot(keep)
+    _git("fetch", "-q", push_url, "+refs/heads/main:refs/remotes/origin/main")
+    _from_main(branch, push_url, saved)
     for p in gone:
         if p.exists():
             p.unlink()

@@ -19,6 +19,13 @@ import urllib.request
 from rich.console import Console
 from rich.text import Text
 
+CREDENTIALS = re.compile(r"(https?://)[^/@\s]+@")
+
+
+def hide(text: str) -> str:
+    """Drop credentials from URLs before anything reaches the log."""
+    return CREDENTIALS.sub(r"\1***@", text)
+
 CI = os.environ.get("GITHUB_ACTIONS") == "true"
 SECRET_ENVS = ["QLP_AI_API_KEY", "QLP_APP_PRIVATE_KEY", "GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN"]
 PASTE_URL = os.environ.get("QLP_PASTE_URL", "https://paste.superkali.me/log")
@@ -182,7 +189,7 @@ def header(command: str) -> None:
     if CI:
         run = f"{os.environ.get('GITHUB_SERVER_URL')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}"
     rows = [
-        ("command", f"qlp {command}"),
+        ("command", f"qlp {hide(command)}"),
         ("qlp", _cmd("git", "-C", str(REPO_ROOT), "describe", "--always", "--dirty")),
         ("run", run or "local"),
         ("event", f"{os.environ.get('GITHUB_EVENT_NAME', '-')} {os.environ.get('GITHUB_REF', '')}".strip()),

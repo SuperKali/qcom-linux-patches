@@ -74,3 +74,11 @@ def test_messages_with_brackets_never_crash_the_log():
             pass
     out = cap.get()
     assert "[/w/Makefile:2230: .]" in out and "markup still works" in out and "[/closing]" in out
+
+
+def test_header_hides_the_push_token():
+    token = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJnaXRodWIifQ.c2lnbmF0dXJl"
+    with log.console.capture() as cap:
+        log.header(f"pr --push-url https://x-access-token:{token}@github.com/a/b.git")
+    out = cap.get()
+    assert token not in out.replace("\n", "") and "https://***@github.com/a/b.git" in out.replace("\n", "")
