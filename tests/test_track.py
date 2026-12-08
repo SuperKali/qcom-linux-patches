@@ -123,3 +123,21 @@ def test_watch_sees_newer_stable_major_and_vendor_branches():
     assert watch.vendor(src, "linux-7.3.6", ["linux-7.3.6", "linux-7.0.11"]) == []
     assert "linux-7.4.2" in watch.vendor(src, "linux-7.3.6", ["linux-7.3.6", "linux-7.4.2"])[0]
     assert watch.rocknix("7.2", "tag:v7.3.7") and not watch.rocknix("7.3.2", "tag:v7.3.7")
+
+
+def test_maintainer_commands_become_decisions(tmp_path, monkeypatch):
+    from qlp import commands
+    from qlp.track import Candidate, _ignored
+
+    monkeypatch.setattr(commands, "decisions_path", lambda fam: tmp_path / f"{fam}.yaml")
+    a = Candidate(sha="abcdef1234567890" * 2 + "abcdef12", subject="drm/msm: x", author="", paths=[])
+    b = Candidate(sha="1" * 40, subject="arm64: y", author="", paths=[], upstream_file="0517-y.patch")
+    cmds = [{"action": "skip", "ref": "abcdef1", "reason": "not for us", "by": "o", "pr": 2},
+            {"action": "take", "ref": "0517-y.patch", "reason": "", "by": "o", "pr": 2},
+            {"action": "skip", "ref": "nothing", "reason": "", "by": "o", "pr": 2}]
+    assert commands.apply("f", "edge", [a, b], cmds)
+    data = commands.load("f")
+    assert _ignored(a, "edge", data["ignore"]) == "not for us"
+    assert _ignored(b, "edge", data["take"]).startswith("/take by o")
+    assert not commands.apply("f", "edge", [a, b], cmds[:2])  # already recorded
+    assert commands.COMMAND.findall("thanks\n/skip abc1234 old\n") == [("skip", "abc1234", "old")]

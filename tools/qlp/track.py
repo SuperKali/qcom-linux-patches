@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import compare, filetree, overlays, patchdir, watch
+from . import commands, compare, filetree, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -166,20 +166,18 @@ def our_series(family: str, target: str) -> dict[str, set[str]]:
     return keys
 
 
-def load_decisions(family: str) -> list[dict]:
-    path = REPO_ROOT / "decisions" / f"{family}.yaml"
-    if not path.exists():
-        return []
-    return (yaml.safe_load(path.read_text()) or {}).get("ignore", [])
+def load_decisions(family: str, key: str = "ignore") -> list[dict]:
+    return commands.load(family)[key]
 
 
 def _ignored(c: Candidate, target: str, rules: list[dict]) -> str | None:
     for r in rules:
         if r.get("target") and r["target"] != target:
             continue
-        if r.get("sha") and c.sha.startswith(r["sha"]):
-            return r.get("reason", "ignored")
-        if r.get("subject") and norm_subject(r["subject"]) == norm_subject(c.subject):
+        if r.get("sha") or r.get("file"):
+            if commands.matches(r, c):
+                return r.get("reason", "ignored")
+        elif r.get("subject") and norm_subject(r["subject"]) == norm_subject(c.subject):
             return r.get("reason", "ignored")
     return None
 
@@ -497,6 +495,24 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             if ign:
                 c.status, c.reason = "ignored", ign
             res.candidates.append(c)
+
+    try:  # /skip and /take comments on the bot PR
+        cmds = commands.read(family, target)
+    except Exception as e:
+        cmds = []
+        log.warn(f"could not read the PR comments: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
+    if cmds and not dry_run and commands.apply(family, target, res.candidates, cmds):
+        res.extra_files.append(str(commands.decisions_path(family).relative_to(REPO_ROOT)))
+    elif cmds and dry_run:
+        log.info(f"{len(cmds)} maintainer commands found, not recorded in a dry run")
+    ignore, take = load_decisions(family), load_decisions(family, "take")
+    for c in res.candidates:
+        if c.status in ("assess", "maybe", "skipped", "pending", "conflict", "picked"):
+            why = _ignored(c, target, ignore)
+            if why:
+                c.status, c.reason = "ignored", why
+            elif c.status in ("assess", "maybe", "skipped") and _ignored(c, target, take):
+                c.status, c.reason = "picked", f"taken by the maintainer: {_ignored(c, target, take)}"
 
     cfg = ai_config()
     if cfg.mode == "ci" and not cfg.api_key:

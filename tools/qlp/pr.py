@@ -212,10 +212,13 @@ def _pull_request(res: dict, log_url: str | None, push_url: str) -> str:
         if _staged():  # already on main when the previous PR merged during this run
             _git("commit", "-q", "-m", c["subject"], "-m", f"{_origin(res, c)} into the {fam} {tgt} series.", "--trailer", SOB)
             commits += 1
-    if extra:
-        _git("add", *[str(f.relative_to(REPO_ROOT)) for f in extra])
+    for f in extra:
+        rel = str(f.relative_to(REPO_ROOT))
+        _git("add", rel)
         if _staged():
-            _git("commit", "-q", "-m", f"families/{fam}: record the upstream versions of followed files", "--trailer", SOB)
+            msg = (f"decisions/{fam}: record the /skip and /take comments" if rel.startswith("decisions/")
+                   else f"families/{fam}: record the upstream versions of followed files")
+            _git("commit", "-q", "-m", msg, "--trailer", SOB)
             commits += 1
     if not commits:
         log.ok("every proposed patch is already on main")
