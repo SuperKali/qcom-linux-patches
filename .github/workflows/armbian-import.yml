@@ -1,0 +1,63 @@
+name: Armbian import
+
+# Changes made directly in armbian/build (co-maintainers, rewrites, config refreshes) come back here as one
+# rolling pull request. Runs before the nightly track so the backports start from the imported series.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 22 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: armbian-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    name: Import from armbian/build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch armbian/build
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/armbian/build.git ../armbian-build
+          git -C ../armbian-build remote rename origin upstream
+
+      - name: Show what changed
+        run: ./qlp reconcile --armbian ../armbian-build --ref upstream/main
+
+      - name: Get a bot token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.QLP_APP_ID }}
+          private-key: ${{ secrets.QLP_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the import pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          uid=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
+          ./qlp reconcile --armbian ../armbian-build --ref upstream/main \
+            --push-url "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"

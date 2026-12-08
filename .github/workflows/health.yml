@@ -23,7 +23,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for wf in track.yml access.yml health.yml; do
+          for wf in track.yml access.yml health.yml armbian-import.yml; do
             gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable"
             echo "Enabled $wf"
           done

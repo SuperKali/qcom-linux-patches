@@ -100,3 +100,11 @@ def test_first_free_number_stays_in_the_source_range(tmp_path):
     assert _first_free(tmp_path, 100, 299, set()) == 121
     assert _first_free(tmp_path, 100, 299, {121}) == 122
     assert _first_free(tmp_path, 300, 304, set()) is None
+
+
+def test_reconcile_merge_keeps_both_sides_and_flags_overlap():
+    from qlp.reconcile import _merge
+
+    base = b"a\nb\nc\nd\ne\nf\ng\n"
+    assert _merge(b"a\nB\nc\nd\ne\nf\ng\n", base, b"a\nb\nc\nd\ne\nf\nG\n") == b"a\nB\nc\nd\ne\nf\nG\n"
+    assert _merge(b"a\nX\nc\nd\ne\nf\ng\n", base, b"a\nY\nc\nd\ne\nf\ng\n") is None

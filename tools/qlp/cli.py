@@ -49,6 +49,34 @@ def cmd_export(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reconcile(a: argparse.Namespace) -> int:
+    from . import reconcile
+
+    results = []
+    r = Report(f"Changes made in armbian/build since the last import", ["Family", "Armbian", "Taken", "Merged", "Conflicts", "Settings"],
+               right=("Taken", "Merged", "Conflicts", "Settings"))
+    for fam in _families(a.family):
+        res = reconcile.family(Path(a.armbian), a.ref, fam)
+        if res is None:
+            r.add(fam, "same commit", 0, 0, 0, 0)
+            continue
+        results.append(res)
+        n = lambda *acts: sum(1 for c in res.changes if c.action in acts)  # noqa: E731
+        r.add(fam, f"{res.base[:10]}..{res.head[:10]}", n("take", "delete"), n("merge"), n("conflict"), len(res.facts))
+    r.print()
+    for res in results:
+        for c in res.changes:
+            console.print(f"  [dim]{res.family}[/] {c.action:8} {c.armbian}")
+        for f in res.facts:
+            console.print(f"  [dim]{res.family}[/] setting  {f}")
+    if a.push_url:
+        reconcile.open_pr(results, a.push_url)
+    elif a.write:
+        for res in results:
+            reconcile.apply(res)
+    return 0
+
+
 def cmd_check(a: argparse.Namespace) -> int:
     repo = ArmbianRepo(a.armbian, a.ref)
     r = Report(f"Round trip against armbian/build {repo.sha[:12]}", ["Family", "Result", "Differences"], right=("Differences",))
@@ -305,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
 
     add("import", "Copy every family from armbian/build.", cmd_import)
     add("check", "Fail if the repo differs from armbian/build.", cmd_check)
+    sp = add("reconcile", "Bring changes made directly in armbian/build into the repo, keeping ours.", cmd_reconcile)
+    sp.add_argument("--write", action="store_true", help="write the result into the checkout")
+    sp.add_argument("--push-url", help="open or update the bot/armbian-import pull request (CI only)")
     add("export", "Write the files back into an armbian/build checkout.", cmd_export, armbian=False).add_argument(
         "--dest", required=True, metavar="PATH", help="armbian/build checkout to write into")
     sp = add("apply-check", "Apply each series on its base like Armbian does.", cmd_apply_check, armbian=False)
