@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiali Chen <chenjiali@radxa.com>
+Date: Tue, 31 Mar 2026 10:34:05 +0000
+Subject: dt-bindings: eeprom: at24: add belling,bl24c16f compatible
+
+Add Belling BL24C16F EEPROM compatible string alongside the
+existing BL24C16A entry.
+
+Signed-off-by: Jiali Chen <chenjiali@radxa.com>
+(cherry picked from commit ac9a4d127e8a4ee32583837220814cd7c46a59d5)
+Signed-off-by: SuperKali <hello@superkali.me>
+---
+ Documentation/devicetree/bindings/eeprom/at24.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/eeprom/at24.yaml b/Documentation/devicetree/bindings/eeprom/at24.yaml
+index 111111111111..222222222222 100644
+--- a/Documentation/devicetree/bindings/eeprom/at24.yaml
++++ b/Documentation/devicetree/bindings/eeprom/at24.yaml
+@@ -117,6 +117,7 @@ properties:
+       - items:
+           - enum:
+               - belling,bl24c04a
++              - belling,bl24c16f
+               - giantec,gt24c04a
+               - onnn,cat24c04
+               - onnn,cat24c05
+-- 
+Armbian
+
