@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ROCKNIX <noreply@rocknix.org>
+Date: Sat, 1 Jan 2000 00:00:00 +0000
+Subject: ROCKNIX set boot fanspeed
+
+Link: https://github.com/ROCKNIX/distribution/blob/next/projects/ROCKNIX/devices/SM8750/patches/linux/0500-ROCKNIX-set-boot-fanspeed.patch
+ROCKNIX-file: 0500-ROCKNIX-set-boot-fanspeed.patch
+Signed-off-by: SuperKali <hello@superkali.me>
+---
+ drivers/hwmon/pwm-fan.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/hwmon/pwm-fan.c b/drivers/hwmon/pwm-fan.c
+index 111111111111..222222222222 100644
+--- a/drivers/hwmon/pwm-fan.c
++++ b/drivers/hwmon/pwm-fan.c
+@@ -571,7 +571,7 @@ static int pwm_fan_probe(struct platform_device *pdev)
+ 	 * Set duty cycle to maximum allowed and enable PWM output as well as
+ 	 * the regulator. In case of error nothing is changed
+ 	 */
+-	ret = set_pwm(ctx, initial_pwm);
++	ret = set_pwm(ctx, 70);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to configure PWM: %d\n", ret);
+ 		return ret;
+-- 
+Armbian
+
