@@ -37,9 +37,25 @@ class PatchRange:
     shared_failed: list[str] = field(default_factory=list)
 
 
+def diff_body(text: str) -> str:
+    """The diff part of a patch: from the first file header, without index lines and the trailing signature.
+    Message, mail headers, diffstat and the Armbian footer are format, not change."""
+    start = text.find("diff --git ")
+    if start < 0:
+        start = text.find("--- a/")
+    lines = text[max(start, 0):].splitlines()
+    out = []
+    for l in lines:
+        if l.rstrip() == "--":  # git or Armbian signature: the rest is not diff
+            break
+        if not l.startswith("index "):
+            out.append(l)
+    return "\n".join(out)
+
+
 def change_id(text: str) -> str:
     """Hash of the added and removed lines only: equal for the same change rebased onto other context."""
-    body = [l for l in text.splitlines() if l.startswith(("+", "-")) and not l.startswith(("+++", "---")) and l.rstrip() != "--"]
+    body = [l for l in diff_body(text).splitlines() if l.startswith(("+", "-")) and not l.startswith(("+++", "---"))]
     return hashlib.sha1("\n".join(body).encode()).hexdigest() if body else ""
 
 

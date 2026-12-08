@@ -452,9 +452,10 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 theirs_text = filetree.content_at(repo, theirs_commit, c.url.split(f"/blob/{theirs_commit}/", 1)[-1]) or ""
                 return name, compare.file_diff(ours_text, theirs_text), compare.patches_touching(work, series, target_path)
             ours_text = (archive_dir / c.upstream_file).read_text(errors="replace")  # a patch ROCKNIX changed after our copy
-            theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=%B%n---%n", c.sha],
+            theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", c.sha],
                                          capture_output=True, text=True).stdout
-            return c.upstream_file, compare.file_diff(ours_text, theirs_text), [c.upstream_file]
+            return c.upstream_file, compare.file_diff(patchdir.diff_body(ours_text), patchdir.diff_body(theirs_text)), \
+                [c.upstream_file]
 
         for i, c in enumerate(differing, 1):
             try:

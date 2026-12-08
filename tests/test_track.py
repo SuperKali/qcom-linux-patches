@@ -58,3 +58,11 @@ def test_filetree_merge_brings_upstream_changes_and_keeps_ours():
     assert conflicts == 0 and text == "a\nB\nc\nd\ne\nf\nours\n"
     _, conflicts = merge("a\nX\nc\nd\ne\nf\n", base, theirs)
     assert conflicts == 1
+
+
+def test_change_id_ignores_bullets_in_the_commit_message():
+    from qlp.patchdir import change_id
+
+    diff = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n"
+    ours = "From 0000 Mon Sep 17\nSubject: x\n\n- fixed this\n- and that\n---\n x | 2 +-\n\n" + diff.replace("1..2", "111111111111..222222222222") + "-- \nArmbian\n"
+    assert change_id(ours) == change_id(diff)
