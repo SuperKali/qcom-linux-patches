@@ -29,6 +29,12 @@ def _n(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
+def _file(c: dict, archive: Path) -> Path:
+    """What a pick changes in this repo: an overlay, the kernel.config, or a patch file."""
+    repo_path = c.get("overlay") or c.get("config_file")
+    return REPO_ROOT / repo_path if repo_path else archive / c["patch_file"]
+
+
 def _picks(res: dict, g: dict) -> list[dict]:
     by = {c["sha"]: c for c in res["candidates"]}
     return [by[s] for s in g["shas"] if s in by]
@@ -58,6 +64,8 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
     out += ["", "| Patch | Upstream | Subject | Risk |", "|:--|:--|:--|:--|"]
     for c in picks:
         name = c["patch_file"] or (c.get("overlay") or "").rsplit("/", 1)[-1]
+        if c.get("config_file"):
+            name = "kernel.config: " + ", ".join(f"CONFIG_{k}={v}" for k, v in c.get("kconfig", {}).items())
         out.append(f"| `{name}` | {link(c)} | {_esc(c['subject'])} | {(c.get('ai') or {}).get('risk', '-')} |")
     notes = [c for c in picks if c.get("review") and c["review"]["verdict"] != "ok"]
     if notes:
@@ -198,7 +206,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     archive = target_dir(fam, tgt) / "archive"
     groups = groups_of(res)
     picked = {c["sha"]: c for c in res["candidates"] if c["status"] == "picked"}
-    files = {s: (REPO_ROOT / c["overlay"] if c.get("overlay") else archive / c["patch_file"]) for s, c in picked.items()}
+    files = {s: _file(c, archive) for s, c in picked.items()}
     extra = [REPO_ROOT / f for f in res.get("extra_files", [])]
     saved = _snapshot([*files.values(), *extra])
     _git("fetch", "-q", push_url, "+refs/heads/main:refs/remotes/origin/main")
@@ -284,11 +292,20 @@ def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: di
     _from_main(branch, push_url, write)
     archive = target_dir(fam, tgt) / "archive"
     commits = 0
-    for c in picks:
-        f = REPO_ROOT / c["overlay"] if c.get("overlay") else archive / c["patch_file"]
+    for c in [c for c in picks if not c.get("config_file")]:
+        f = _file(c, archive)
         _git("add", str(f.relative_to(REPO_ROOT)))
         if _staged():  # already on main when an earlier pull request merged during this run
             _git("commit", "-q", "-m", c["subject"], "-m", f"{_origin(res, c)} into the {fam} {tgt} series.", "--trailer", SOB)
+            commits += 1
+    conf = [c for c in picks if c.get("config_file")]
+    if conf:  # one commit, every config pick edits the same file
+        _git("add", conf[0]["config_file"])
+        if _staged():
+            opts = ", ".join(f"CONFIG_{k}" for c in conf for k in c["kconfig"])
+            src = ", ".join(f"{c['sha'][:12]} ({c['subject']})" for c in conf)
+            _git("commit", "-q", "-m", f"families/{fam}: enable {opts} in the {tgt} config",
+                 "-m", f"From {res['source']} {src}. Armbian builds from kernel.config, not from the defconfig.", "--trailer", SOB)
             commits += 1
     for f in write:
         if f.name == "sources.lock.yaml":

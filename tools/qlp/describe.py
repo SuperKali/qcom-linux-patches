@@ -27,6 +27,9 @@ def fallback(g: Group, picks: list) -> None:
         g.title = first.subject
     elif g.key == "sync":
         g.title = f"sync {len(picks)} files with upstream"
+    if g.key == "config":
+        opts = [f"CONFIG_{k}" for c in picks for k in c.kconfig]
+        g.title = f"kernel.config: enable {', '.join(opts[:3])}" + (f" and {len(opts) - 3} more" if len(opts) > 3 else "")
     else:
         common = prefix(first.subject) if all(prefix(c.subject) == prefix(first.subject) for c in picks) else ""
         g.title = f"{common}: {len(picks)} patches from one series" if common else f"{len(picks)} related patches"
@@ -44,7 +47,8 @@ def _commit(c, work: Path) -> dict:
     stat = subprocess.run(["git", "show", "--format=", "--stat=100", c.sha], cwd=work, capture_output=True, text=True).stdout
     return {"subject": c.subject, "message": msg[:MAX_MESSAGE], "stat": stat.strip().splitlines()[-12:],
             "why_we_take_it": c.reason, "hardware": (c.ai or {}).get("hardware", ""),
-            "review": (c.review or {}).get("notes", []), "fixes_our_patch": c.fixes}
+            "review": (c.review or {}).get("notes", []), "fixes_our_patch": c.fixes,
+            "set_in_our_kernel_config": [f"CONFIG_{k}={v}" for k, v in (c.kconfig or {}).items()]}
 
 
 def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: Path, cfg: AIConfig, state: Path) -> None:
@@ -74,6 +78,7 @@ def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: 
         if res.status != "ok" or not res.data:
             continue
         d = res.data
-        g.title = picks[0].subject if len(picks) == 1 else d["title"].strip()
+        if g.key != "config":
+            g.title = picks[0].subject if len(picks) == 1 else d["title"].strip()
         g.text, g.test, g.risk = d["text"].strip(), d["test"].strip() or g.test, d["risk"]
         g.described_by = "ai"

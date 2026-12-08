@@ -60,6 +60,8 @@ def special(c) -> str:
     """Key of a pick that never joins a series: file syncs, mainline fixes and patch-dir files."""
     if c.follows or c.overlay:
         return "sync"
+    if getattr(c, "config_file", ""):  # every config pick edits the same file
+        return "config"
     if c.fixes:
         return f"fix:{c.sha[:12]}"
     if c.upstream_file:
@@ -70,8 +72,8 @@ def special(c) -> str:
 def group_id(key: str, first) -> str:
     """Stable across runs while the group keeps its key, so the same pull request is updated."""
     kind = key.partition(":")[0]
-    if kind == "sync":
-        return "sync-files"
+    if kind in ("sync", "config"):
+        return {"sync": "sync-files", "config": "kernel-config"}[kind]
     words = first.upstream_file if kind == "file" else first.subject
     return f"{'series' if kind == 'run' else kind}-{slug(words)}-{hashlib.sha1(key.encode()).hexdigest()[:6]}"
 

@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import bump, commands, compare, describe, fixes, filetree, groups, overlays, patchdir, watch
+from . import bump, commands, compare, describe, fixes, filetree, groups, kconfig, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -69,6 +69,8 @@ class Candidate:
     origin: str = ""         # repo of the commit when it is not the tracked source (mainline fixes)
     fixes: str = ""          # our patch file a mainline fix corrects
     compare: dict = field(default_factory=dict)  # why our copy differs from upstream (T8)
+    kconfig: dict = field(default_factory=dict)  # options a defconfig-only commit turns on that our config lacks
+    config_file: str = ""    # repo path of the kernel.config such a commit changes
 
 
 @dataclass
@@ -225,6 +227,33 @@ def profile(family: str, target: str, base: str, chain: set[str], paths: list[st
     lines += [board_profile(family, b, work) for b in fam.get("boards", [])]
     lines.append(f"usual paths for this family: {', '.join(paths)}")
     return "\n".join(lines)
+
+
+def _config_picks(res: TrackResult, work: Path, family: str, target: str, dry_run: bool) -> None:
+    """Defconfig-only picks: their options go in kernel.config, kept only when olddefconfig keeps them."""
+    picks = [c for c in res.by("picked") if c.kconfig]
+    if not picks:
+        return
+    path = target_dir(family, target) / "kernel.config"
+    options = {k: v for c in picks for k, v in c.kconfig.items()}
+    try:
+        text, dropped = kconfig.apply(path, options, work)
+    except Exception as e:
+        for c in picks:
+            c.status, c.reason = "conflict", f"kernel.config check failed: {log.redact(str(e))[:200]}"
+        return
+    for c in picks:
+        lost = [k for k in c.kconfig if k in dropped]
+        c.kconfig = {k: v for k, v in c.kconfig.items() if k not in dropped}
+        if not c.kconfig:
+            c.status, c.reason = "conflict", f"olddefconfig drops {', '.join(f'CONFIG_{k}' for k in lost)} (unknown symbol or unmet dependency)"
+            continue
+        c.config_file = str(path.relative_to(REPO_ROOT))
+        if lost:
+            c.reason += f" olddefconfig drops {', '.join(f'CONFIG_{k}' for k in lost)}."
+    if any(c.status == "picked" for c in picks) and not dry_run:
+        path.write_text(text)
+    log.ok(f"kernel.config: {len(options) - len(dropped)} options set, {len(dropped)} dropped by olddefconfig")
 
 
 def _split(res: TrackResult, applied: list, texts: dict[str, str], work: Path, series: str, archive: Path, base_sha: str,
@@ -484,6 +513,17 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 c.status, c.reason = "carried", "same commit or same diff"
             elif norm_subject(c.subject) in ours["subjects"]:
                 c.status, c.reason = "carried", "same subject"
+            elif kconfig.only_defconfig(c.paths):  # Armbian builds from kernel.config, a defconfig hunk changes nothing
+                want = kconfig.wanted(git("-C", str(KERNEL_GIT), "show", "--format=", sha))
+                c.kconfig = kconfig.missing(want, config)
+                if not want:
+                    c.status, c.reason = "skipped", "defconfig change that turns nothing on"
+                elif not c.kconfig:
+                    c.status, c.reason = "carried", f"kernel.config already has {', '.join(sorted(want))}"
+                else:
+                    c.evidence = (f"only arch/*/configs, which Armbian does not read. Our kernel.config lacks "
+                                  f"{', '.join(f'CONFIG_{k}={v}' for k, v in c.kconfig.items())}: taking it sets them there")
+                    c.status, c.reason = "assess", c.evidence
             else:
                 msg = git("-C", str(KERNEL_GIT), "show", "-s", "--format=%B", sha)
                 ev = evidence.collect(c.paths, msg, work, config, chain, ours["subjects"], norm_subject)
@@ -623,7 +663,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
 
     archive = target_dir(family, target) / "archive"
-    queue = [c for c in res.by("picked") if not c.overlay]
+    queue = [c for c in res.by("picked") if not c.overlay and not c.kconfig]
     dtbs = [b["dtb"] for b in fam.get("boards", [])]
     applied: list = []
     for attempt in range(1, ROUNDS + 1):
@@ -675,6 +715,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         applied = []
 
     explain_differences(res, cfg, tconf, work, series, archive_dir, family, target, lock, f"{vbase}..{vtip}")
+    _config_picks(res, work, family, target, dry_run)
 
     texts = _name_and_export(res, applied, work, archive, tconf, source, base_sha, family, target)
     applied = [(c, local) for c, local in applied if c.status == "picked"]

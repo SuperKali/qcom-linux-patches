@@ -54,3 +54,17 @@ def test_a_group_that_needs_another_one_is_merged(tmp_path):
     out, alone = groups.standalone(plan, {"A1": a1, "B": b, "C": c}, w, series, ident)
     assert [(g.id, g.shas) for g in out] == [("ga", ["A1", "C"]), ("gb", ["B"])]
     assert set(alone) == {"A1", "B", "C"}
+
+
+def test_defconfig_commits_become_kernel_config_options():
+    from qlp import kconfig
+
+    diff = "+CONFIG_VIDEO_QCOM_CAMSS_OPE=m\n+CONFIG_SENSORS_EMC2305=m\n-CONFIG_OLD=y\n+# CONFIG_FOO is not set\n"
+    assert kconfig.only_defconfig(["arch/arm64/configs/defconfig"]) and not kconfig.only_defconfig(["arch/arm64/configs/defconfig", "a.c"])
+    want = kconfig.wanted(diff)
+    assert want == {"VIDEO_QCOM_CAMSS_OPE": "m", "SENSORS_EMC2305": "m"}
+    assert kconfig.missing(want, {"CONFIG_VIDEO_QCOM_CAMSS_OPE": "y"}) == {"SENSORS_EMC2305": "m"}
+    text = "CONFIG_A=y\n# CONFIG_SENSORS_EMC2305 is not set\n"
+    assert kconfig.edit(text, {"SENSORS_EMC2305": "m", "B": "y"}) == "CONFIG_A=y\nCONFIG_SENSORS_EMC2305=m\nCONFIG_B=y\n"
+    c = _c("9", "arm64: defconfig: x", config_file="families/f/targets/edge/kernel.config")
+    assert groups.special(c) == "config" and groups.group_id("config", c) == "kernel-config"
