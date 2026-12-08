@@ -489,6 +489,17 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                            capture_output=True, env=env_id)
 
         applied = apply_series(family, target, work, after_each=commit_each)
+        float_base = bump.floating(lock["KERNELBRANCH"], lock.get("KERNELSOURCE"))
+        tip = bump.version_of(work) if float_base else ""
+        refresh_from = None
+        if applied.failed and float_base:  # a new stable release broke a patch: work on the last good one, refresh after
+            refresh_from = bump.last_good(family, target, tip)
+            if refresh_from:
+                log.warn(f"our series does not apply on {lock['KERNELBRANCH']} at {tip}, working on {refresh_from}",
+                         title=f"{family}/{target}")
+                base_sha = fetch_base(None, f"tag:{refresh_from}")
+                work = worktree(f"track-{family}-{target}", base_sha)
+                applied = apply_series(family, target, work, after_each=commit_each)
         if applied.failed:  # a floating base (linux-7.3.y) took one of our patches upstream, or moved its context
             drop, rebase = bump.classify(work, target_dir(family, target) / "archive", applied.failed)
             raise RuntimeError(f"our series does not apply on {lock['KERNELBRANCH']}: "
@@ -511,15 +522,18 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles, "
                  f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
 
-    try:  # the move to the newest stable release, proposed as its own pull request
-        if bump.newest(lock["KERNELBRANCH"]):
+    try:  # a pinned tag moves to the newest release, a floating branch gets its patches refreshed: one pull request
+        kb, newer = lock["KERNELBRANCH"], bump.newest(lock["KERNELBRANCH"])
+        fuzz = any("needs_rebase" in t for t in applied.problems.values())
+        job = (kb, f"tag:{newer}", newer, "bump") if newer else \
+            (f"tag:{refresh_from}" if refresh_from else kb, kb, tip, "refresh") if float_base and (refresh_from or fuzz) else None
+        if job:
             log_lines = git("log", "--format=%H %s", f"{base_sha}..{series}", cwd=work).splitlines()
             old = {l.split(" ", 2)[2]: l.split(" ", 1)[0] for l in log_lines if l.split(" ", 2)[1:2] == ["patch:"]}
-            with log.group(f"Prepare the move to the newest {lock['KERNELBRANCH'].partition(':')[2].rsplit('.', 1)[0]} release"):
-                plan = bump.prepare(family, target, lock["KERNELBRANCH"], old, IDENTITY, _resolver(family, target), mbox_safe)
-            if plan:
-                res.bump = asdict(plan)
-                res.notes.append(f"bump: {plan.summary()}")
+            with log.group(f"Prepare the series for {job[2]}"):
+                plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe)
+            res.bump = asdict(plan)
+            res.notes.append(f"{plan.kind}: {plan.summary()}")
     except Exception as e:
         log.warn(f"bump preparation failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
 

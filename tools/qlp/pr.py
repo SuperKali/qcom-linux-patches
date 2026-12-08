@@ -338,10 +338,14 @@ def bump_body(res: dict, log_url: str | None) -> str:
     b, fam, tgt = res["bump"], res["family"], res["target"]
     old, new = b["base"].partition(":")[2], b["to"]
     n = lambda k: len(b[k])  # noqa: E731
-    out = [f"Moves {tgt} from {old} to {new}. {_n(n('drop'), 'patch is', 'patches are')} dropped because the release carries "
+    refresh = b.get("kind") == "refresh"
+    lead = f"Refreshes {tgt} for {b['ref'].partition(':')[2]}, now at {new}." if refresh else f"Moves {tgt} from {old} to {new}."
+    out = [f"{lead} {_n(n('drop'), 'patch is', 'patches are')} dropped because the release carries "
            f"{'it' if n('drop') == 1 else 'them'}, {n('refresh')} that applied with fuzz {'is' if n('refresh') == 1 else 'are'} "
            f"refreshed, and {n('resolved')} {'is' if n('resolved') == 1 else 'are'} rebased.",
-           "", f"When exporting, set `KERNELBRANCH=\"tag:{new}\"` for {tgt} in the Armbian family conf of {fam}."]
+           ""]
+    out += ["KERNELBRANCH stays as it is, only patches change."] if refresh else \
+        [f"When exporting, set `KERNELBRANCH=\"tag:{new}\"` for {tgt} in the Armbian family conf of {fam}."]
     if b["manual"]:
         out += ["", f"{_n(n('manual'), 'patch still fails', 'patches still fail')} on {new} and need a hand, so this stays a draft:", ""]
         out += [f"- `{f}`: {_esc(why)}" for f, why in b["manual"].items()]
@@ -383,18 +387,20 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
             _git("commit", "-q", "-m", msg, "--trailer", SOB)
     path = REPO_ROOT / "families" / fam / BASE_NAME
     bases = {**load_base(fam), tgt: f"tag:{new}"}
-    path.write_text("# Kernel base this repo moved to ahead of armbian/build, written by the bump pull requests.\n"
-                    "# Set the same KERNELBRANCH in the Armbian family conf when exporting.\n"
-                    + yaml.safe_dump(bases, sort_keys=True))
-    _git("add", str(path.relative_to(REPO_ROOT)))
-    if _staged():
-        _git("commit", "-q", "-m", f"families/{fam}: move {tgt} to {new}", "--trailer", SOB)
+    if b.get("kind") != "refresh":
+        path.write_text("# Kernel base this repo moved to ahead of armbian/build, written by the bump pull requests.\n"
+                        "# Set the same KERNELBRANCH in the Armbian family conf when exporting.\n"
+                        + yaml.safe_dump(bases, sort_keys=True))
+        _git("add", str(path.relative_to(REPO_ROOT)))
+        if _staged():
+            _git("commit", "-q", "-m", f"families/{fam}: move {tgt} to {new}", "--trailer", SOB)
     changed = _push(branch, push_url, existing)
     states = {"needs-human"} if b["manual"] else set()
     if any(r["how"] == "AI" for r in b["resolved"].values()):
         states.add("ai-resolved")
     labels = labels_for("bump", fam, tgt, {"stable"}, states)
-    return _publish(branch, f"{fam}/{tgt}: move to {new}", bump_body(res, log_url), labels, existing, changed,
+    title = f"{fam}/{tgt}: refresh the patches for {new}" if b.get("kind") == "refresh" else f"{fam}/{tgt}: move to {new}"
+    return _publish(branch, title, bump_body(res, log_url), labels, existing, changed,
                     draft=bool(b["manual"]))
 
 

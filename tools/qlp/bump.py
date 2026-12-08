@@ -1,15 +1,17 @@
 """Base bumps: apply the series on the newest release of the same stable series and prepare the move.
 
-check() tells what moving would take. prepare() does it for a pull request: patches the release already carries
+check() tells what moving would take. prepare() does it for a pull request, either a bump of a pinned tag or a
+refresh of a target that follows the floating stable branch (linux-X.Y.y) once a release breaks a patch: patches the release already carries
 are dropped, patches that apply with fuzz are refreshed on the new base, and the ones that fail are merged with git
 and, when that conflicts, handed to the AI (task T3) behind the usual guards. What still fails is listed for a
-human. Armbian owns KERNELBRANCH: the pull request records the new base in families/<family>/base.yaml, and the
-maintainer sets it in the Armbian family conf when exporting.
+human. Armbian owns KERNELBRANCH: a bump records the new tag in families/<family>/base.yaml, and the maintainer
+sets it in the Armbian family conf when exporting. A refresh changes only patches.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -57,6 +59,33 @@ def classify(work: Path, archive: Path, failed: list[str]) -> tuple[list[str], l
     return drop, rebase
 
 
+FLOATING = re.compile(r"^branch:linux-\d+\.\d+\.y$")
+
+
+def floating(kernelbranch: str, source: str | None) -> bool:
+    """The target follows the stable branch of its series, the Armbian default when KERNELBRANCH is unset."""
+    return not source and bool(FLOATING.match(kernelbranch))
+
+
+def version_of(work: Path) -> str:
+    """Release of a kernel tree, from its Makefile: v7.3.9."""
+    head = (work / "Makefile").read_text(errors="replace")[:600]
+    v = {k: re.search(rf"^{k} = (\d+)", head, re.M) for k in ("VERSION", "PATCHLEVEL", "SUBLEVEL")}
+    return "v" + ".".join(m.group(1) for m in v.values() if m)
+
+
+def last_good(family: str, target: str, below: str, tags: list[str] | None = None, tries: int = 8) -> str | None:
+    """Newest release before `below` where the whole series applies, the base a refresh starts from."""
+    key = watch._key(below)
+    tags = tags if tags is not None else watch._tags(watch.STABLE, f"v{key[0]}.{key[1]}.*")
+    older = sorted((t for t in tags if len(watch._key(t)) == 3 and watch._key(t)[:2] == key[:2] and watch._key(t) < key),
+                   key=watch._key, reverse=True)
+    for tag in older[:tries]:
+        if not apply_series(family, target, worktree(f"good-{family}-{target}", fetch_base(None, f"tag:{tag}"))).failed:
+            return tag
+    return None
+
+
 def newest(kernelbranch: str, tags: list[str] | None = None) -> str | None:
     """Newest release of the same stable series, None when the base is not a stable tag or is already the newest."""
     ours = watch.base_version(kernelbranch)
@@ -86,8 +115,10 @@ def check(family: str, target: str, kernelbranch: str, tags: list[str] | None = 
 
 @dataclass
 class BumpPlan:
-    to: str
-    base: str                                                   # KERNELBRANCH we move from
+    to: str                                                     # release the series is rebuilt for
+    base: str                                                   # ref the old series applies on
+    kind: str = "bump"                                          # bump (pinned tag) | refresh (floating branch)
+    ref: str = ""                                               # KERNELBRANCH the target follows
     total: int = 0
     drop: list[str] = field(default_factory=list)              # the release carries them
     refresh: dict[str, str] = field(default_factory=dict)      # file -> text regenerated on the new base
@@ -95,7 +126,8 @@ class BumpPlan:
     manual: dict[str, str] = field(default_factory=dict)       # file -> why it still needs a human
 
     def summary(self) -> str:
-        parts = [f"moving to {self.to}: {len(self.drop)} to drop, {len(self.refresh)} refreshed, {len(self.resolved)} rebased"]
+        verb = "moving to" if self.kind == "bump" else "refreshing for"
+        parts = [f"{verb} {self.to}: {len(self.drop)} to drop, {len(self.refresh)} refreshed, {len(self.resolved)} rebased"]
         if self.manual:
             parts.append(f"{len(self.manual)} still by hand: {', '.join(self.manual)}")
         return ", ".join(parts)
@@ -127,18 +159,16 @@ def _clean(work: Path) -> None:
     _git(work, "clean", "-q", "-fd")
 
 
-def prepare(family: str, target: str, kernelbranch: str, old_series: dict[str, str], identity: dict, resolve=None,
-            safe=lambda t: t, tags: list[str] | None = None) -> BumpPlan | None:
-    """Rebuild the series on the newest release. old_series maps a patch name to its commit on the old base.
+def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str, old_series: dict[str, str], identity: dict,
+            resolve=None, safe=lambda t: t) -> BumpPlan:
+    """Rebuild the series on to_ref (release `to`). old_series maps a patch name to its commit on base.
 
     resolve(name, patch_text, files, old_base, new_base) returns (status, merged files, notes, confidence) or None
     when the AI is not there. safe() is applied to every exported text (mbox escaping)."""
-    to = newest(kernelbranch, tags)
-    if not to:
-        return None
     archive = target_dir(family, target) / "archive"
-    plan = BumpPlan(to=to, base=kernelbranch)
-    wt = worktree(f"bump-{family}-{target}", fetch_base(None, f"tag:{to}"))
+    plan = BumpPlan(to=to, base=base, kind=kind, ref=to_ref)
+    wt = worktree(f"bump-{family}-{target}", fetch_base(None, to_ref))
+    kernelbranch = base
     repo = gitpython.Repo(wt)
     env = {**os.environ, **identity}
 
@@ -174,7 +204,7 @@ def prepare(family: str, target: str, kernelbranch: str, old_series: dict[str, s
         status = _git(wt, "status", "--porcelain").stdout
         conflicted = [l[3:] for l in status.splitlines() if l[:2] in ("UU", "AA", "DU", "UD", "AU", "UA")]
         files = {p: (wt / p).read_text(errors="replace") for p in conflicted if (wt / p).is_file()}
-        answer = resolve(name, (archive / file).read_text(errors="replace"), files, kernelbranch, f"tag:{to}") \
+        answer = resolve(name, (archive / file).read_text(errors="replace"), files, kernelbranch, to_ref) \
             if resolve and files and len(files) == len(conflicted) else None
         if answer and answer[0] == "obsolete":
             _clean(wt)

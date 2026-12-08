@@ -64,6 +64,8 @@ Closing a bot pull request without merging it skips every patch in it. All of th
 
 When a newer release of the stable series is out, a `bump` pull request moves the target there. It drops the patches the release already carries, refreshes the ones that apply with fuzz and rebases the rest, with git first and the AI when git conflicts. A patch that still fails keeps it a draft. Merging it records the new base in `families/<family>/base.yaml`, and `qlp export` reminds you to set the same `KERNELBRANCH` in the Armbian family conf.
 
+A target that follows the stable branch (`branch:linux-7.3.y`, the Armbian default) gets the same pull request as a refresh when a new release breaks a patch or makes it apply with fuzz. Until it is merged the bot works on the last release where the whole series applies. `KERNELBRANCH` stays as it is.
+
 ## AI assistance
 
 The AI helps where plain git gets stuck. It never decides on its own what gets merged: every answer goes through deterministic checks first, and then through my review.

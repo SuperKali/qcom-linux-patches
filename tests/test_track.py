@@ -159,3 +159,12 @@ def test_message_lines_starting_with_from_are_escaped():
             "From observation, the block\nkeeps state.\n---\n a.c | 1 +\n\ndiff --git a/a.c b/a.c\n+From here\n")
     out = mbox_safe(text)
     assert out.startswith("From 0000") and ">From observation" in out and "\n+From here\n" in out
+
+
+def test_only_the_stable_branch_of_mainline_counts_as_floating(tmp_path):
+    from qlp import bump
+    assert bump.floating("branch:linux-7.3.y", None)
+    assert not bump.floating("branch:linux-7.3.y", "https://github.com/radxa/kernel.git")
+    assert not bump.floating("branch:linux-7.0.11", None) and not bump.floating("tag:v7.3.1", None)
+    (tmp_path / "Makefile").write_text("# SPDX\nVERSION = 7\nPATCHLEVEL = 3\nSUBLEVEL = 9\nEXTRAVERSION =\n")
+    assert bump.version_of(tmp_path) == "v7.3.9"

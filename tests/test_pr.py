@@ -102,3 +102,12 @@ def test_a_merged_bump_moves_the_base_until_armbian_catches_up(tmp_path, monkeyp
     assert importer.load_lock("f", raw=True)["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.1"
     (fam / importer.LOCK_NAME).write_text("targets:\n  edge:\n    KERNELBRANCH: tag:v7.3.9\n")
     assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.9"
+
+
+def test_refresh_body_keeps_kernelbranch():
+    res = {"family": "sc8280xp", "target": "edge", "bump": {
+        "to": "v7.3.9", "base": "tag:v7.3.8", "kind": "refresh", "ref": "branch:linux-7.3.y", "total": 98,
+        "drop": [], "refresh": {"0010-a.patch": "x"}, "resolved": {}, "manual": {}}}
+    text = pr.bump_body(res, None)
+    assert text.startswith("Refreshes edge for linux-7.3.y, now at v7.3.9. 0 patches are dropped")
+    assert "KERNELBRANCH stays as it is" in text and "draft" not in text
