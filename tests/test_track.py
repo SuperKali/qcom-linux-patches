@@ -141,3 +141,10 @@ def test_maintainer_commands_become_decisions(tmp_path, monkeypatch):
     assert _ignored(b, "edge", data["take"]).startswith("/take by o")
     assert not commands.apply("f", "edge", [a, b], cmds[:2])  # already recorded
     assert commands.COMMAND.findall("thanks\n/skip abc1234 old\n") == [("skip", "abc1234", "old")]
+
+
+def test_fixes_tag_parsing():
+    from qlp.fixes import FIXES
+
+    body = 'drm/msm: fix it\n\nFixes: 0123456789ab ("drm/msm/dp: add the thing")\nSigned-off-by: x\n'
+    assert FIXES.findall(body) == [("0123456789ab", "drm/msm/dp: add the thing")]

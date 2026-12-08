@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import bump, commands, compare, filetree, overlays, patchdir, watch
+from . import bump, commands, compare, fixes, filetree, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -66,6 +66,8 @@ class Candidate:
     upstream_file: str = ""  # file name kept from a patch-dir source
     follows: str = ""        # "<source>:<file>:<upstream commit>" for a file-tree sync
     overlay: str = ""        # repo path of an overlay file synced from an overlay tree
+    origin: str = ""         # repo of the commit when it is not the tracked source (mainline fixes)
+    fixes: str = ""          # our patch file a mainline fix corrects
     compare: dict = field(default_factory=dict)  # why our copy differs from upstream (T8)
 
 
@@ -247,7 +249,7 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
         if len(applied) >= limit:
             c.status, c.reason = "pending", f"over the {limit} patch limit for one run"
             continue
-        x = ["-x"] if mark and not c.url and not c.follows else []  # local shas mean nothing to readers
+        x = ["-x"] if (mark or c.origin) and not c.url and not c.follows else []  # local shas mean nothing to readers
         r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", *x, "-s", c.sha],
                            cwd=work, capture_output=True, text=True, env=env)
         if r.returncode != 0:
@@ -505,6 +507,28 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             if ign:
                 c.status, c.reason = "ignored", ign
             res.candidates.append(c)
+
+    try:  # mainline fixes for patches we carry come first, a fix for code we ship needs no assessment
+        known = {norm_subject(c.subject) for c in res.candidates}
+        mm = lock.get("KERNEL_MAJOR_MINOR") or ".".join(map(str, watch.base_version(lock["KERNELBRANCH"])[:2]))
+        with log.group("Look for mainline fixes of our patches"):
+            found = fixes.find(family, target, f"v{mm}", norm_subject, known)
+            front = []
+            for sha, subject, patch in found:
+                if subject.startswith("Revert \""):  # mainline took it back: ours should go, not gain a revert
+                    _problem(res, f"mainline reverted {patch} in {sha[:12]} ({subject[:120]}), consider dropping it")
+                    continue
+                if not fixes.fetch(sha):
+                    continue
+                c = commit_info(sha)
+                c.origin, c.fixes = fixes.MAINLINE, patch
+                c.status, c.reason = "picked", f"mainline fix for {patch}"
+                front.append(c)
+                log.info(f"{sha[:12]} {subject}: fixes {patch}")
+            res.candidates[:0] = front
+            log.ok(f"{len(front)} mainline {'fix' if len(front) == 1 else 'fixes'} for our patches")
+    except Exception as e:
+        log.warn(f"mainline fixes scan failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
 
     try:  # /skip and /take comments on the bot PR
         cmds = commands.read(family, target)

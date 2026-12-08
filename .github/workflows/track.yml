@@ -54,6 +54,7 @@ jobs:
         with:
           path: |
             .cache/kernel.git
+            .cache/mainline.git
             .cache/ccache
             .cache/ai
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
@@ -130,6 +131,7 @@ jobs:
         with:
           path: |
             .cache/kernel.git
+            .cache/mainline.git
             .cache/ccache
             .cache/ai
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}

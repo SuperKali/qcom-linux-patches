@@ -47,7 +47,7 @@ def body(res: dict, log_url: str | None) -> str:
     def link(c: dict) -> str:  # patch-dir sources have local shas, link the file upstream instead
         if c.get("url"):
             return f"[{_esc(c.get('upstream_file') or (c.get('follows') or '').split(':')[0] or res['source'])}]({c['url']})"
-        return _link(res["repo"], c["sha"])
+        return _link(c.get("origin") or res["repo"], c["sha"])
 
     what = "Patches" if any(c.get("url") for c in res["candidates"]) else "Commits"
     out = [
@@ -163,6 +163,8 @@ def _origin(res: dict, c: dict) -> str:
         return f"Sync of {name} with {src.split('/')[0]} at {theirs[:12]}"
     if c.get("upstream_file"):
         return f"{c['upstream_file']} from {res['source']} {res['branch']}"
+    if c.get("origin"):
+        return f"Mainline commit {c['sha'][:12]}, a fix for {c.get('fixes') or 'one of our patches'},"
     return f"Backport of {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} from {res['branch']}"
 
 
@@ -250,6 +252,8 @@ def _pull_request(res: dict, log_url: str | None, push_url: str) -> str:
         states.add("ai-picked")
     if any(c["status"] == "pending" for c in res["candidates"]):
         states.add("deferred")
+    if any(c.get("fixes") for c in picked):
+        states.add("fixes")
     risks = [(c.get("ai") or {}).get("risk") for c in picked]
     risk = next((r for r in ("high", "medium", "low") if r in risks), None)
     labels = labels_for("backport", fam, tgt, {res["source"]}, states, risk)
