@@ -150,3 +150,12 @@ def test_fixes_tag_parsing():
 
     body = 'drm/msm: fix it\n\nFixes: 0123456789ab ("drm/msm/dp: add the thing")\nSigned-off-by: x\n'
     assert FIXES.findall(body) == [("0123456789ab", "drm/msm/dp: add the thing")]
+
+
+def test_message_lines_starting_with_from_are_escaped():
+    from qlp.track import mbox_safe
+
+    text = ("From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] x\n\n"
+            "From observation, the block\nkeeps state.\n---\n a.c | 1 +\n\ndiff --git a/a.c b/a.c\n+From here\n")
+    out = mbox_safe(text)
+    assert out.startswith("From 0000") and ">From observation" in out and "\n+From here\n" in out

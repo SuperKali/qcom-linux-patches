@@ -267,7 +267,7 @@ def _split(res: TrackResult, applied: list, texts: dict[str, str], work: Path, s
     if len(plan) > 1:
         repo = gitpython.Repo(work)
         for sha, commit in alone.items():
-            texts[sha] = export_commit_as_patch(repo, commit)
+            texts[sha] = mbox_safe(export_commit_as_patch(repo, commit))
         by = {c.sha: c for c in picked}
         for g in plan:
             mine = {by[s].patch_file: texts[s] for s in g.shas if s in local}
@@ -286,6 +286,16 @@ def _split(res: TrackResult, applied: list, texts: dict[str, str], work: Path, s
     ailog.section("Pull requests", f"{len(plan)} groups, each one applies on our series alone")
     ailog.table([("picks", {"min_width": 5}), ("branch", {"style": "dim", "max_width": 44, "overflow": "ellipsis"}),
                  ("title", {"max_width": 70, "overflow": "ellipsis"}), ("text", {"style": "dim"})], rows)
+
+
+FROM_LINE = re.compile(r"^From ", re.M)
+
+
+def mbox_safe(text: str) -> str:
+    """Escape message lines that start with "From ", which the mbox parser Armbian uses reads as a new patch."""
+    head, sep, rest = text.partition("\n---\n")
+    first, nl, msg = head.partition("\n")
+    return first + nl + FROM_LINE.sub(">From ", msg) + sep + rest
 
 
 def _patch_name(work: Path, number: int, commit: str = "HEAD") -> str:
@@ -840,7 +850,7 @@ def _name_and_export(res: TrackResult, applied: list, work: Path, archive: Path,
     if not applied:
         return {}
     repo = gitpython.Repo(work)
-    texts = {c.sha: export_commit_as_patch(repo, local) for c, local in applied}
+    texts = {c.sha: mbox_safe(export_commit_as_patch(repo, local)) for c, local in applied}
     mine = tconf.get("numbering", {}).get("mine", [700])[0]
     span = _number_range(tconf, source)
 
@@ -892,7 +902,14 @@ def _verify_order(family: str, target: str, base_sha: str, archive: Path, new: d
         for name, text in new.items():
             (trial / name).write_text(text)
         wt = worktree(f"verify-{family}-{target}", base_sha)
-        result = apply_series(family, target, wt, trial)
+        try:
+            result = apply_series(family, target, wt, trial)
+        except Exception as e:  # a file the Armbian parser refuses fails on its own, not the whole run
+            bad = [n for n in new if n in str(e)]
+            if not bad:
+                raise
+            log.warn(f"{bad[0]}: {str(e)[:200]}")
+            return set(bad)
     return {n.split(":")[0] for n in result.failed}
 
 
