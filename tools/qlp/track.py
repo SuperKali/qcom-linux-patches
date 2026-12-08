@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import commands, compare, filetree, overlays, patchdir, watch
+from . import bump, commands, compare, filetree, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -380,8 +380,11 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                            capture_output=True, env=env_id)
 
         applied = apply_series(family, target, work, after_each=commit_each)
-        if applied.failed:
-            raise RuntimeError(f"our series does not apply: {', '.join(applied.failed)}")
+        if applied.failed:  # a floating base (linux-7.3.y) took one of our patches upstream, or moved its context
+            drop, rebase = bump.classify(work, target_dir(family, target) / "archive", applied.failed)
+            raise RuntimeError(f"our series does not apply on {lock['KERNELBRANCH']}: "
+                               + "; ".join(x for x in (f"already upstream, drop: {', '.join(drop)}" if drop else "",
+                                                       f"needs a rebase: {', '.join(rebase)}" if rebase else "") if x))
         bare = bare_files(work, target_dir(family, target) / "archive")
         if bare:  # dt/ and overlay/ files plus the DT Makefile, committed apart so blame can name them
             git("add", "-A", cwd=work)
@@ -398,6 +401,13 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         config = full_config(family, target, work)
         log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles, "
                  f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
+
+    try:  # what moving to the newest stable release would take
+        bc = bump.check(family, target, lock["KERNELBRANCH"])
+        if bc:
+            res.notes.append(f"bump check: {bc.summary()}")
+    except Exception as e:
+        log.warn(f"bump check failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
 
     rules = load_decisions(family)
     archive_dir = target_dir(family, target) / "archive"
