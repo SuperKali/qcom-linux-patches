@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nihal Kumar Gupta <nihal.gupta@oss.qualcomm.com>
+Date: Fri, 31 Jul 2026 17:57:44 +0530
+Subject: arm64: defconfig: Enable Qualcomm CAMSS OPE driver
+
+Add CONFIG_VIDEO_QCOM_CAMSS_OPE=m to enable the Qualcomm Offline Processing
+Engine (OPE) driver, an image processing block available on Qualcomm Agatti
+and Shikra based platforms such as the Arduino UNO Q.
+
+Signed-off-by: Nihal Kumar Gupta <nihal.gupta@oss.qualcomm.com>
+Signed-off-by: Loic Poulain <loic.poulain@oss.qualcomm.com>
+(cherry picked from commit f6e8cc44907c001272903b5e6136e0a1be007c32)
+Signed-off-by: SuperKali <hello@superkali.me>
+---
+ arch/arm64/configs/defconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/configs/defconfig b/arch/arm64/configs/defconfig
+index 111111111111..222222222222 100644
+--- a/arch/arm64/configs/defconfig
++++ b/arch/arm64/configs/defconfig
+@@ -933,6 +933,7 @@ CONFIG_VIDEO_IMX8_ISI=m
+ CONFIG_VIDEO_IMX8_ISI_M2M=y
+ CONFIG_VIDEO_IMX8_JPEG=m
+ CONFIG_VIDEO_QCOM_CAMSS=m
++CONFIG_VIDEO_QCOM_CAMSS_OPE=m
+ CONFIG_VIDEO_QCOM_IRIS=m
+ CONFIG_VIDEO_QCOM_VENUS=m
+ CONFIG_VIDEO_RCAR_CSI2=m
+-- 
+Armbian
+
