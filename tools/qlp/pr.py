@@ -208,6 +208,8 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     if old:  # the single rolling pull request of earlier runs
         _close(old["number"], "Split into one pull request per series or topic, see the new ones.")
         log.ok(f"closed #{old['number']}, replaced by one pull request per topic")
+    # a leftover branch with that name blocks every bot/<family>-<target>/<group> branch
+    subprocess.run(["git", "push", "-q", push_url, "--delete", f"refs/heads/bot/{fam}-{tgt}"], cwd=REPO_ROOT, capture_output=True)
 
     urls: list[str] = []
     wanted = {prefix + g["id"] for g in groups}
