@@ -152,6 +152,20 @@ def render(task: Task) -> Prompt:
     return Prompt(system=system_prompt(task.type, task.prompt_version), user=user, nonce=nonce)
 
 
+def _clean_shas(value):
+    """Keep only the hex id when the model decorates a sha, for example "abc123def456 (subject)"."""
+    if isinstance(value, list):
+        return [_clean_shas(v) for v in value]
+    if isinstance(value, dict):
+        out = {k: _clean_shas(v) for k, v in value.items()}
+        if isinstance(out.get("sha"), str) and len(out["sha"]) > 40:
+            m = re.search(r"\b[0-9a-f]{7,40}\b", out["sha"].lower())
+            if m:
+                out["sha"] = m.group(0)
+        return out
+    return value
+
+
 def parse_reply(task: Task, text: str) -> tuple[dict | None, list[str]]:
     """Extract and validate the JSON object. Returns (data, errors)."""
     body = text.strip()
@@ -166,6 +180,6 @@ def parse_reply(task: Task, text: str) -> tuple[dict | None, list[str]]:
     except json.JSONDecodeError as e:
         return None, [f"reply is not valid JSON: {e}"]
     spec = schema.load(task.schema_name)
-    data = schema.clip(data, spec)
+    data = schema.clip(_clean_shas(data), spec)
     errors = schema.validate(data, spec)
     return (data if not errors else None), errors

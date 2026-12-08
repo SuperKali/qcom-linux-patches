@@ -105,8 +105,6 @@ def _call(key: str, name: str, items: int, res, note: str) -> None:
     log.console.print(f"[dim]{now:<6}[/] {name:<6} {items:>5}  [{style}]{result:<13}[/] {tok:>10}  {secs:>7}  {note}", highlight=False)
     for e in res.notes + [e for e in res.errors if not (res.truncated and e in NOISE)]:
         log.console.print(f"{'':<15}[dim]{escape(e)}[/]", highlight=False)
-        if result in ("rejected", "deferred"):
-            log.annotate("warning", key.split(":")[0], f"call {name}: {e}")
     if res.prompt or res.raw:
         start = res.prompt.find("<data-")
         entry = {"step": key, "call": name, "status": result, "usage": res.usage, "seconds": round(res.seconds),

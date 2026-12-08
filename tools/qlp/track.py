@@ -249,7 +249,6 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
             c.status, c.conflicts = "conflict", conflicts
             blocked.update({p: c.sha for p in c.paths})
             c.reason = f"conflicts in {', '.join(conflicts) or 'unknown files'}"
-            log.annotate("warning", f"{family}/{target} conflict", f"{c.sha[:12]} {c.subject}: {c.reason}")
             continue
         applied.append((c, git("rev-parse", "HEAD", cwd=work)))
     log.ok(f"{len(applied)} applied, {sum(1 for c in queue if c.status == 'conflict')} conflicts or waiting")

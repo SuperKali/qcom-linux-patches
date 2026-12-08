@@ -392,6 +392,14 @@ def test_review_rechecks_only_block_by_default(tmp_path, monkeypatch):
     assert calls[-1] == ("m1", 1, "max") and len(calls) == 4
 
 
+def test_a_decorated_sha_is_reduced_to_the_hex_id():
+    from qlp.ai.tasks import Task, parse_reply
+
+    reply = json.dumps({"summary": "s", "items": [{"sha": "a" * 40 + " (drm/msm: fix)", "verdict": "ok", "notes": [], "test": "t"}]})
+    data, errors = parse_reply(Task("T7", "t", prompt_version="v2"), reply)
+    assert not errors and data["items"][0]["sha"] == "a" * 40
+
+
 def test_long_free_text_is_trimmed_instead_of_rejected():
     from qlp.ai import schema
     from qlp.ai.tasks import Task, parse_reply
