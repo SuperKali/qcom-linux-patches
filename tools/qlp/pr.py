@@ -173,7 +173,7 @@ def groups_of(res: dict) -> list[dict]:
 
 
 def _open(fam: str, tgt: str) -> dict[str, dict]:
-    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,labels") or "[]")
+    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,labels,isDraft") or "[]")
     mine = f"bot/{fam}-{tgt}"
     return {r["headRefName"]: r for r in rows if r["headRefName"] == mine or r["headRefName"].startswith(mine + "/")}
 
@@ -233,8 +233,11 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
         if url:
             urls.append(url)
             slots -= branch not in open_now
+    url = _bump(res, prefix + "bump", open_now.get(prefix + "bump"), push_url, log_url)
+    if url:
+        urls.append(url)
     for branch, pr in open_now.items():
-        if branch in wanted or branch == prefix + "housekeeping":
+        if branch in wanted or branch in (prefix + "housekeeping", prefix + "bump"):
             continue
         _close(pr["number"], "Nothing left to propose. It landed on main, upstream dropped it, or it moved to another pull request.")
         log.ok(f"closed #{pr['number']}, {branch.removeprefix(prefix)} is no longer proposed")
@@ -261,7 +264,7 @@ def _push(branch: str, push_url: str, existing: dict | None) -> bool:
     return True
 
 
-def _publish(branch: str, title: str, text: str, labels: list[str], existing: dict | None, changed: bool) -> str:
+def _publish(branch: str, title: str, text: str, labels: list[str], existing: dict | None, changed: bool, draft: bool = False) -> str:
     fam_tgt = branch.split("/")[1]
     body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam_tgt}-{branch.rsplit('/', 1)[-1]}.md"
     body_file.write_text(text)
@@ -274,10 +277,12 @@ def _publish(branch: str, title: str, text: str, labels: list[str], existing: di
         stale = [l for l in MANAGED & have if l not in labels]
         _gh("pr", "edit", num, "--title", title, "--body-file", str(body_file),
             *sum((["--add-label", l] for l in labels), []), *sum((["--remove-label", l] for l in stale), []))
+        if draft != bool(existing.get("isDraft")):
+            _gh("pr", "ready", num, *(["--undo"] if draft else []))
         log.ok(f"#{num} {'updated' if changed else 'body refreshed'}")
         return f"#{num} {title}"
     url = _gh("pr", "create", "--head", branch, "--base", "main", "--title", title, "--body-file", str(body_file),
-              *sum((["--label", l] for l in labels), []))
+              *(["--draft"] if draft else []), *sum((["--label", l] for l in labels), []))
     log.ok(f"opened {url}")
     return f"#{url.rstrip('/').rsplit('/', 1)[-1]} {title}"
 
@@ -327,6 +332,70 @@ def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: di
     labels = labels_for(kind, fam, tgt, {res["source"]}, states, risk or None)
     title = f"{fam}/{tgt}: {g['title']}"
     return _publish(branch, title, body(res, g, log_url), labels, existing, changed)
+
+
+def bump_body(res: dict, log_url: str | None) -> str:
+    b, fam, tgt = res["bump"], res["family"], res["target"]
+    old, new = b["base"].partition(":")[2], b["to"]
+    n = lambda k: len(b[k])  # noqa: E731
+    out = [f"Moves {tgt} from {old} to {new}. {_n(n('drop'), 'patch is', 'patches are')} dropped because the release carries "
+           f"{'it' if n('drop') == 1 else 'them'}, {n('refresh')} that applied with fuzz {'is' if n('refresh') == 1 else 'are'} "
+           f"refreshed, and {n('resolved')} {'is' if n('resolved') == 1 else 'are'} rebased.",
+           "", f"When exporting, set `KERNELBRANCH=\"tag:{new}\"` for {tgt} in the Armbian family conf of {fam}."]
+    if b["manual"]:
+        out += ["", f"{_n(n('manual'), 'patch still fails', 'patches still fail')} on {new} and need a hand, so this stays a draft:", ""]
+        out += [f"- `{f}`: {_esc(why)}" for f, why in b["manual"].items()]
+    if b["resolved"]:
+        out += ["", "| Rebased | How | Confidence | Notes |", "|:--|:--|:--|:--|"]
+        out += [f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(' '.join(r['notes'])) or '-'} |" for f, r in b["resolved"].items()]
+    for key, title in (("drop", "Dropped"), ("refresh", "Refreshed")):
+        if b[key]:
+            out += ["", f"<details><summary>{title} ({n(key)})</summary>", ""] + [f"- `{f}`" for f in b[key]] + ["", "</details>"]
+    if log_url:
+        out += ["", f"Full log: {log_url}"]
+    return "\n".join(out) + "\n"
+
+
+def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url: str | None) -> str:
+    """The move to the newest stable release: drops, refreshed and rebased patches, and the new base in base.yaml."""
+    import yaml
+
+    from .importer import BASE_NAME, load_base
+
+    fam, tgt, b = res["family"], res["target"], res.get("bump") or {}
+    if not b or not (b["drop"] or b["refresh"] or b["resolved"] or b["manual"]):
+        if existing:
+            _close(existing["number"], "Already on the newest release.")
+        return ""
+    archive = target_dir(fam, tgt) / "archive"
+    _from_main(branch, push_url, {})
+    new = b["to"]
+    if b["drop"]:
+        _git("rm", "-q", "--ignore-unmatch", *[str((archive / f).relative_to(REPO_ROOT)) for f in b["drop"]])
+        if _staged():
+            _git("commit", "-q", "-m", f"families/{fam}: drop the patches {new} already carries", "--trailer", SOB)
+    for key, msg in (("refresh", f"families/{fam}: refresh the patches that apply with fuzz on {new}"),
+                     ("resolved", f"families/{fam}: rebase {_n(len(b['resolved']), 'patch', 'patches')} on {new}")):
+        for f, v in b[key].items():
+            (archive / f).write_text(v if isinstance(v, str) else v["text"])
+            _git("add", str((archive / f).relative_to(REPO_ROOT)))
+        if _staged():
+            _git("commit", "-q", "-m", msg, "--trailer", SOB)
+    path = REPO_ROOT / "families" / fam / BASE_NAME
+    bases = {**load_base(fam), tgt: f"tag:{new}"}
+    path.write_text("# Kernel base this repo moved to ahead of armbian/build, written by the bump pull requests.\n"
+                    "# Set the same KERNELBRANCH in the Armbian family conf when exporting.\n"
+                    + yaml.safe_dump(bases, sort_keys=True))
+    _git("add", str(path.relative_to(REPO_ROOT)))
+    if _staged():
+        _git("commit", "-q", "-m", f"families/{fam}: move {tgt} to {new}", "--trailer", SOB)
+    changed = _push(branch, push_url, existing)
+    states = {"needs-human"} if b["manual"] else set()
+    if any(r["how"] == "AI" for r in b["resolved"].values()):
+        states.add("ai-resolved")
+    labels = labels_for("bump", fam, tgt, {"stable"}, states)
+    return _publish(branch, f"{fam}/{tgt}: move to {new}", bump_body(res, log_url), labels, existing, changed,
+                    draft=bool(b["manual"]))
 
 
 def _housekeeping(res: dict, branch: str, write: dict[Path, bytes], existing: dict | None, push_url: str) -> str:

@@ -62,9 +62,36 @@ def import_family(repo: ArmbianRepo, family: str) -> dict:
     return lock
 
 
-def load_lock(family: str) -> dict:
+BASE_NAME = "base.yaml"
+
+
+def load_base(family: str) -> dict[str, str]:
+    """Kernel bases this repo moved to ahead of armbian/build, target -> KERNELBRANCH (merged bump pull requests)."""
+    p = FAMILIES_DIR / family / BASE_NAME
+    return {k: v for k, v in ((yaml.safe_load(p.read_text()) or {}) if p.exists() else {}).items() if isinstance(v, str)}
+
+
+def ahead(family: str, lock: dict) -> dict[str, tuple[str, str]]:
+    """Targets whose base here is newer than Armbian's: target -> (Armbian KERNELBRANCH, ours)."""
+    from .watch import base_version
+
+    out = {}
+    for target, ours in load_base(family).items():
+        theirs = lock["targets"].get(target, {}).get("KERNELBRANCH", "")
+        if theirs and ours.partition(":")[0] == theirs.partition(":")[0] and base_version(ours) > base_version(theirs):
+            out[target] = (theirs, ours)
+    return out
+
+
+def load_lock(family: str, raw: bool = False) -> dict:
+    """The Armbian facts of the last import. Unless raw, a base the repo already moved to (base.yaml) replaces
+    KERNELBRANCH until Armbian catches up, so the series is applied where its patches were refreshed."""
     with open(FAMILIES_DIR / family / LOCK_NAME) as f:
-        return yaml.safe_load(f)
+        lock = yaml.safe_load(f)
+    if not raw:
+        for target, (_, ours) in ahead(family, lock).items():
+            lock["targets"][target]["KERNELBRANCH"] = ours
+    return lock
 
 
 def _repo_files(m: Mirror) -> dict[str, Path]:

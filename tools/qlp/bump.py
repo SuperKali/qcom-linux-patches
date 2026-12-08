@@ -1,20 +1,29 @@
-"""What a base bump would do: apply the series on the newest release of the same stable series.
+"""Base bumps: apply the series on the newest release of the same stable series and prepare the move.
 
-Armbian owns KERNELBRANCH, so the bot does not move it. It tells what moving it would take: patches that
-are already in the new release (to drop), patches that no longer apply (to rebase), and how many need fuzz.
-The same check explains a series that stops applying on a floating branch such as linux-7.3.y.
+check() tells what moving would take. prepare() does it for a pull request: patches the release already carries
+are dropped, patches that apply with fuzz are refreshed on the new base, and the ones that fail are merged with git
+and, when that conflicts, handed to the AI (task T3) behind the usual guards. What still fails is listed for a
+human. Armbian owns KERNELBRANCH: the pull request records the new base in families/<family>/base.yaml, and the
+maintainer sets it in the Armbian family conf when exporting.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import git as gitpython
 
 from . import log, watch
 from .apply import apply_series
 from .gitops import fetch_base, worktree
 from .layout import target_dir
+
+sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
+from common.patching_utils import export_commit_as_patch  # noqa: E402
 
 
 @dataclass
@@ -48,17 +57,22 @@ def classify(work: Path, archive: Path, failed: list[str]) -> tuple[list[str], l
     return drop, rebase
 
 
-def check(family: str, target: str, kernelbranch: str, tags: list[str] | None = None) -> BumpCheck | None:
-    """None when the base is not a stable tag or is already the newest one."""
+def newest(kernelbranch: str, tags: list[str] | None = None) -> str | None:
+    """Newest release of the same stable series, None when the base is not a stable tag or is already the newest."""
     ours = watch.base_version(kernelbranch)
     if not kernelbranch.startswith("tag:") or len(ours) != 3:
         return None
     tags = tags if tags is not None else watch._tags(watch.STABLE, f"v{ours[0]}.{ours[1]}.*")
     newer = sorted((t for t in tags if watch._key(t)[:2] == ours[:2] and len(watch._key(t)) == 3 and watch._key(t) > ours),
                    key=watch._key)
-    if not newer:
+    return newer[-1] if newer else None
+
+
+def check(family: str, target: str, kernelbranch: str, tags: list[str] | None = None) -> BumpCheck | None:
+    """None when the base is not a stable tag or is already the newest one."""
+    to = newest(kernelbranch, tags)
+    if not to:
         return None
-    to = newer[-1]
     archive = target_dir(family, target) / "archive"
     sha = fetch_base(None, f"tag:{to}")
     wt = worktree(f"bump-{family}-{target}", sha)
@@ -68,3 +82,114 @@ def check(family: str, target: str, kernelbranch: str, tags: list[str] | None = 
     out.drop, out.rebase = classify(wt, archive, res.failed)
     log.info(f"bump check: {out.summary()}")
     return out
+
+
+@dataclass
+class BumpPlan:
+    to: str
+    base: str                                                   # KERNELBRANCH we move from
+    total: int = 0
+    drop: list[str] = field(default_factory=list)              # the release carries them
+    refresh: dict[str, str] = field(default_factory=dict)      # file -> text regenerated on the new base
+    resolved: dict[str, dict] = field(default_factory=dict)    # file -> {text, how, notes, confidence}
+    manual: dict[str, str] = field(default_factory=dict)       # file -> why it still needs a human
+
+    def summary(self) -> str:
+        parts = [f"moving to {self.to}: {len(self.drop)} to drop, {len(self.refresh)} refreshed, {len(self.resolved)} rebased"]
+        if self.manual:
+            parts.append(f"{len(self.manual)} still by hand: {', '.join(self.manual)}")
+        return ", ".join(parts)
+
+
+def _git(work: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=work, capture_output=True, text=True, env=env)
+
+
+def _commit_as(work: Path, patch, identity: dict) -> str:
+    """Commit the work tree with the patch's author, date and message, as Armbian's rewrite does."""
+    env = {**os.environ, **identity, "GIT_AUTHOR_NAME": patch.from_name or identity["GIT_AUTHOR_NAME"],
+           "GIT_AUTHOR_EMAIL": patch.from_email or identity["GIT_AUTHOR_EMAIL"]}
+    if patch.date:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = patch.date.isoformat()
+    _git(work, "clean", "-q", "-f", "--", "*.orig", "*.rej")  # GNU patch leaves these when it applies with fuzz
+    _git(work, "add", "-A")
+    msg = f"{patch.subject}\n\n{patch.desc or ''}".rstrip() + "\n"
+    r = subprocess.run(["git", "commit", "-q", "--no-verify", "--allow-empty", "-F", "-"], cwd=work, input=msg,
+                       capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        raise RuntimeError(f"commit failed: {r.stderr.strip()[:200]}")
+    return _git(work, "rev-parse", "HEAD").stdout.strip()
+
+
+def _clean(work: Path) -> None:
+    _git(work, "cherry-pick", "--abort")
+    _git(work, "reset", "-q", "--hard", "HEAD")
+    _git(work, "clean", "-q", "-fd")
+
+
+def prepare(family: str, target: str, kernelbranch: str, old_series: dict[str, str], identity: dict, resolve=None,
+            safe=lambda t: t, tags: list[str] | None = None) -> BumpPlan | None:
+    """Rebuild the series on the newest release. old_series maps a patch name to its commit on the old base.
+
+    resolve(name, patch_text, files, old_base, new_base) returns (status, merged files, notes, confidence) or None
+    when the AI is not there. safe() is applied to every exported text (mbox escaping)."""
+    to = newest(kernelbranch, tags)
+    if not to:
+        return None
+    archive = target_dir(family, target) / "archive"
+    plan = BumpPlan(to=to, base=kernelbranch)
+    wt = worktree(f"bump-{family}-{target}", fetch_base(None, f"tag:{to}"))
+    repo = gitpython.Repo(wt)
+    env = {**os.environ, **identity}
+
+    def each(name: str, patch) -> None:
+        plan.total += 1
+        file, multi = name.split(":")[0], ":" in name
+        failed = "failed_apply" in patch.problems or "invalid_diff" in patch.problems
+        if not failed:
+            commit = _commit_as(wt, patch, identity)
+            if "needs_rebase" in patch.problems and not multi:
+                plan.refresh[file] = safe(export_commit_as_patch(repo, commit))
+            return
+        _clean(wt)
+        if multi:
+            plan.manual[file] = "holds several patches, rebase it by hand"
+            return
+        rev = _git(wt, "apply", "--check", "-R", "-p1", str(archive / file))
+        rp = subprocess.run(["patch", "-p1", "-R", "--dry-run", "--batch", "-f", "-i", str(archive / file)], cwd=wt,
+                            capture_output=True, text=True)
+        if rev.returncode == 0 or rp.returncode == 0:
+            plan.drop.append(file)
+            return
+        old = old_series.get(name)
+        if not old:
+            plan.manual[file] = "does not apply and its old commit is unknown"
+            return
+        pick = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "--no-commit", old], cwd=wt,
+                              capture_output=True, text=True, env=env)
+        if pick.returncode == 0:  # git's 3-way merge settles what GNU patch could not
+            plan.resolved[file] = {"text": safe(export_commit_as_patch(repo, _commit_as(wt, patch, identity))),
+                                   "how": "git merge", "notes": [], "confidence": "high"}
+            return
+        status = _git(wt, "status", "--porcelain").stdout
+        conflicted = [l[3:] for l in status.splitlines() if l[:2] in ("UU", "AA", "DU", "UD", "AU", "UA")]
+        files = {p: (wt / p).read_text(errors="replace") for p in conflicted if (wt / p).is_file()}
+        answer = resolve(name, (archive / file).read_text(errors="replace"), files, kernelbranch, f"tag:{to}") \
+            if resolve and files and len(files) == len(conflicted) else None
+        if answer and answer[0] == "obsolete":
+            _clean(wt)
+            plan.drop.append(file)
+            return
+        if answer and answer[0] == "resolved":
+            for p, text in answer[1].items():
+                (wt / p).write_text(text)
+            plan.resolved[file] = {"text": safe(export_commit_as_patch(repo, _commit_as(wt, patch, identity))),
+                                   "how": "AI", "notes": answer[2], "confidence": answer[3]}
+            return
+        why = f"conflicts in {', '.join(conflicted) or 'unknown files'}"
+        plan.manual[file] = f"{why}, the AI answered {answer[0]}" if answer else why
+        _clean(wt)
+
+    apply_series(family, target, wt, archive, after_each=each)
+    log.info(f"bump: {plan.summary()}")
+    return plan

@@ -32,7 +32,7 @@ def plan(files: list[str] | None) -> dict:
     else:
         def touched(fam: str, tgt: str) -> bool:
             own = (f"families/{fam}/u-boot/" if tgt == "u-boot" else f"families/{fam}/targets/{tgt}/",
-                   f"families/{fam}/family.yaml", f"families/{fam}/armbian.lock.yaml")
+                   f"families/{fam}/family.yaml", f"families/{fam}/armbian.lock.yaml", f"families/{fam}/base.yaml")
             return any(f.startswith(own) for f in files)
         apply = [t for t in targets if touched(t["family"], t["target"])]
     return {

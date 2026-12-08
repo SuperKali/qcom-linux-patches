@@ -62,6 +62,8 @@ On a bot pull request, a comment from the owner or a collaborator steers the nex
 
 Closing a bot pull request without merging it skips every patch in it. All of these end up in `decisions/<family>.yaml`, recorded by a `housekeeping` pull request of their own.
 
+When a newer release of the stable series is out, a `bump` pull request moves the target there. It drops the patches the release already carries, refreshes the ones that apply with fuzz and rebases the rest, with git first and the AI when git conflicts. A patch that still fails keeps it a draft. Merging it records the new base in `families/<family>/base.yaml`, and `qlp export` reminds you to set the same `KERNELBRANCH` in the Armbian family conf.
+
 ## AI assistance
 
 The AI helps where plain git gets stuck. It never decides on its own what gets merged: every answer goes through deterministic checks first, and then through my review.

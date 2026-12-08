@@ -76,7 +76,7 @@ def _merge(ours: bytes, base: bytes, theirs: bytes) -> bytes | None:
 
 
 def family(armbian: Path, ref: str, fam: str) -> FamilyResult | None:
-    lock = load_lock(fam)
+    lock = load_lock(fam, raw=True)
     base = ArmbianRepo(armbian, lock["armbian_sha"])
     head = ArmbianRepo(armbian, ref)
     if base.sha == head.sha:

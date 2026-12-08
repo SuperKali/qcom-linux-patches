@@ -75,3 +75,30 @@ def test_closing_a_pr_without_merging_skips_its_patches():
     assert commands.rejected({**pr_, "labels": [{"name": "superseded"}]}) == []
     others = [{"head": {"ref": "bot/f-vendor/x"}}, {"head": {"ref": "bot/f-edge"}}, pr_]
     assert len(commands.ours(others, "f", "edge")) == 2
+
+
+def test_bump_body_says_what_moves_and_stays_draft_with_manual_work():
+    res = {"family": "qcs6490", "target": "edge", "bump": {
+        "to": "v7.3.8", "base": "tag:v7.3.1", "total": 120, "drop": ["0032-a.patch"], "refresh": {"0022-b.patch": "x"},
+        "resolved": {"0060-c.patch": {"text": "y", "how": "AI", "notes": ["kept @foo"], "confidence": "medium"}},
+        "manual": {"0074-d.patch": "conflicts in sound/soc/qcom/qdsp6/q6apm.c"}}}
+    text = pr.bump_body(res, None)
+    assert text.startswith("Moves edge from v7.3.1 to v7.3.8. 1 patch is dropped")
+    assert 'KERNELBRANCH=\\"tag:v7.3.8\\"' not in text and 'KERNELBRANCH="tag:v7.3.8"' in text
+    assert "`0074-d.patch`" in text and "stays a draft" in text
+    assert "@foo" not in text
+
+
+def test_a_merged_bump_moves_the_base_until_armbian_catches_up(tmp_path, monkeypatch):
+    from qlp import importer
+    fam = tmp_path / "f"
+    fam.mkdir()
+    (fam / importer.LOCK_NAME).write_text("targets:\n  edge:\n    KERNELBRANCH: tag:v7.3.1\n  vendor:\n    KERNELBRANCH: branch:linux-7.0.11\n")
+    monkeypatch.setattr(importer, "FAMILIES_DIR", tmp_path)
+    assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.1"
+    (fam / importer.BASE_NAME).write_text("edge: tag:v7.3.8\nvendor: tag:v7.0.1\n")
+    assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.8"
+    assert importer.load_lock("f")["targets"]["vendor"]["KERNELBRANCH"] == "branch:linux-7.0.11"
+    assert importer.load_lock("f", raw=True)["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.1"
+    (fam / importer.LOCK_NAME).write_text("targets:\n  edge:\n    KERNELBRANCH: tag:v7.3.9\n")
+    assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.9"

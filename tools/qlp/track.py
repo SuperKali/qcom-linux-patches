@@ -30,6 +30,7 @@ from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
 from . import bump, commands, compare, describe, fixes, filetree, groups, kconfig, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
+from .importer import load_lock
 from .layout import REPO_ROOT, load_family, target_dir
 
 sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
@@ -90,6 +91,7 @@ class TrackResult:
     problems: list[str] = field(default_factory=list)     # what went wrong this run, for the status issue
     notes: list[str] = field(default_factory=list)        # worth knowing, does not keep the status issue open
     groups: list[dict] = field(default_factory=list)      # one pull request each, see groups.py
+    bump: dict = field(default_factory=dict)              # the move to the newest stable release, see bump.prepare
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -227,6 +229,36 @@ def profile(family: str, target: str, base: str, chain: set[str], paths: list[st
     lines += [board_profile(family, b, work) for b in fam.get("boards", [])]
     lines.append(f"usual paths for this family: {', '.join(paths)}")
     return "\n".join(lines)
+
+
+BUMP_AI_CALLS = 5
+
+
+def _resolver(family: str, target: str):
+    """Task T3 for a patch that git cannot merge on the new base. None when the AI is off."""
+    from .ai import harness
+    from .ai.tasks import Task
+
+    cfg = ai_config()
+    if not (cfg.mode == "ci" and cfg.api_key):
+        return None
+    left = [BUMP_AI_CALLS]
+
+    def resolve(name: str, patch_text: str, files: dict[str, str], old_base: str, new_base: str):
+        if left[0] <= 0:
+            return ("deferred", {}, [], "low")
+        left[0] -= 1
+        task = Task("T3", prompt_version=cfg.prompt_version, id=f"bump-{family}-{target}-{name}", files=files,
+                    allowed_write=list(files), meta={"upstream_patch": patch_text},
+                    fields={"FAMILY": family, "TARGET": target, "OLD_BASE": old_base, "NEW_BASE": new_base, "PATCH_NAME": name,
+                            "UPSTREAM_PATCH": patch_text, "OUR_LOG": "Not available, only the two releases are fetched."})
+        out = harness.run(task, cfg, REPO_ROOT / ".cache" / "ai")
+        data = out.data or {}
+        merged = out.report.files if out.report and out.status == "resolved" else {}
+        notes = (data.get("notes") or [])[:5] + [f"{f.code}: {f.message}" for f in (out.report.findings if out.report else [])][:3]
+        return (out.status, merged, notes, data.get("confidence", "low"))
+
+    return resolve
 
 
 def _config_picks(res: TrackResult, work: Path, family: str, target: str, dry_run: bool) -> None:
@@ -397,7 +429,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     tconf = fam["targets"][target]
     source = next((s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir")), None)
     rng = None
-    lock = yaml.safe_load((REPO_ROOT / "families" / family / "armbian.lock.yaml").read_text())["targets"][target]
+    lock = load_lock(family)["targets"][target]
     ensure_cache()
     if source is None:
         bumps = [s for s in tconf["sources"] if s["kind"] == "base-bump" and s.get("branch_pattern")]
@@ -479,12 +511,17 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles, "
                  f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
 
-    try:  # what moving to the newest stable release would take
-        bc = bump.check(family, target, lock["KERNELBRANCH"])
-        if bc:
-            res.notes.append(f"bump check: {bc.summary()}")
+    try:  # the move to the newest stable release, proposed as its own pull request
+        if bump.newest(lock["KERNELBRANCH"]):
+            log_lines = git("log", "--format=%H %s", f"{base_sha}..{series}", cwd=work).splitlines()
+            old = {l.split(" ", 2)[2]: l.split(" ", 1)[0] for l in log_lines if l.split(" ", 2)[1:2] == ["patch:"]}
+            with log.group(f"Prepare the move to the newest {lock['KERNELBRANCH'].partition(':')[2].rsplit('.', 1)[0]} release"):
+                plan = bump.prepare(family, target, lock["KERNELBRANCH"], old, IDENTITY, _resolver(family, target), mbox_safe)
+            if plan:
+                res.bump = asdict(plan)
+                res.notes.append(f"bump: {plan.summary()}")
     except Exception as e:
-        log.warn(f"bump check failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
+        log.warn(f"bump preparation failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
 
     rules = load_decisions(family)
     archive_dir = target_dir(family, target) / "archive"

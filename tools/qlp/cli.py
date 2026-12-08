@@ -39,11 +39,17 @@ def cmd_import(a: argparse.Namespace) -> int:
 def cmd_export(a: argparse.Namespace) -> int:
     r = Report(f"Export to {a.dest}", ["Family", "Changed files"], right=("Changed files",))
     details: list[str] = []
+    moved = []
     for fam in _families(a.family):
         changed = export_family(fam, Path(a.dest))
         r.add(fam, len(changed))
         details += changed
+        from .importer import ahead
+        lock = load_lock(fam, raw=True)
+        moved += [f"{lock['family_conf']}: set KERNELBRANCH=\"{ours}\" for {t} (now {theirs})" for t, (theirs, ours) in ahead(fam, lock).items()]
     r.print()
+    for m in moved:
+        log.warn(f"the patches are refreshed for a newer base, {m}")
     for c in details:
         console.print(f"  [dim]{c}[/]")
     return 0
