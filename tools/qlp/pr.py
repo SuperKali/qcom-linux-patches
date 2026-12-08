@@ -180,7 +180,7 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
     risks = [(c.get("ai") or {}).get("risk") for c in picked]
     risk = next((r for r in ("high", "medium", "low") if r in risks), None)
     labels = labels_for("backport", fam, tgt, {res["source"]}, states, risk)
-    title = f"{fam}/{tgt}: backport {len(picked)} commit{"" if len(picked) == 1 else "s"} from {res['source']} {res['branch']}"
+    title = f"{fam}/{tgt}: backport {len(picked)} commit{'' if len(picked) == 1 else 's'} from {res['source']} {res['branch']}"
     body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam}-{tgt}.md"
     body_file.write_text(text)
     if existing:
