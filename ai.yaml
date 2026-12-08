@@ -20,10 +20,10 @@ models:              # per-task override; glm-5.3-flash reasoned 2-4x longer tha
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
-max_calls_per_run: 100   # review and the second assessment pass send one commit per call
+max_calls_per_run: 66    # families run at the same time, 3 runs stay under max_calls_per_window
 max_calls_per_window: 200     # calls in the last window_hours, across runs
 window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
-parallel: 3              # calls in flight at once for one-commit jobs
+parallel: 1              # calls in flight per family, the 3 families together keep 3 in flight
 max_prompt_kb: 60
 timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes
 context_lines: 20

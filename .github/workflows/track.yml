@@ -18,7 +18,6 @@ jobs:
       cancel-in-progress: false
     strategy:
       fail-fast: false
-      max-parallel: 1  # one family at a time, they share the provider quota
       matrix:
         include:
           - { family: qcs6490, target: edge }
@@ -95,7 +94,7 @@ jobs:
             .cache/ai
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
 
-      - name: Save the shared AI call log  # the 5 hour budget counts the calls of every family
+      - name: Save the shared AI call log  # the next run counts these calls in its 5 hour budget
         if: always()
         continue-on-error: true  # nothing to save when no AI call was made yet
         uses: actions/cache/save@v4
