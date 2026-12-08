@@ -60,7 +60,7 @@ def body(res: dict, log_url: str | None) -> str:
     ]
     for c in picked:
         a = c.get("ai") or {}
-        out.append(f"| `{c['patch_file']}` | {link(c)} | {_esc(c['subject'])} | {_esc(a.get('hardware', '-'))} | "
+        out.append(f"| `{c['patch_file'] or c.get('overlay', '').rsplit('/', 1)[-1]}` | {link(c)} | {_esc(c['subject'])} | {_esc(a.get('hardware', '-'))} | "
                    f"{a.get('kind', '-')} | {a.get('risk', '-')} | {_esc(c['reason'])} |")
     reviewed = [c for c in picked if c.get("review")]
     if reviewed or res.get("review_summary"):
@@ -160,7 +160,7 @@ def _origin(res: dict, c: dict) -> str:
     """Where a pick comes from, in words a reader can follow: local shas of patch-dir and file-tree picks mean nothing."""
     if c.get("follows"):
         src, name, theirs = c["follows"].split(":")
-        return f"Sync of {name} with {src} at {theirs[:12]}"
+        return f"Sync of {name} with {src.split('/')[0]} at {theirs[:12]}"
     if c.get("upstream_file"):
         return f"{c['upstream_file']} from {res['source']} {res['branch']}"
     return f"Backport of {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} from {res['branch']}"
@@ -204,10 +204,11 @@ def _pull_request(res: dict, log_url: str | None, push_url: str) -> str:
             log.ok("nothing new to propose")
         return ""
     extra = [REPO_ROOT / f for f in res.get("extra_files", [])]
-    _on_latest_main(branch, push_url, [archive / c["patch_file"] for c in picked] + extra)
+    files = [REPO_ROOT / c["overlay"] if c.get("overlay") else archive / c["patch_file"] for c in picked]
+    _on_latest_main(branch, push_url, files + extra)
     commits = 0
-    for c in picked:
-        _git("add", str((archive / c["patch_file"]).relative_to(REPO_ROOT)))
+    for c, f in zip(picked, files):
+        _git("add", str(f.relative_to(REPO_ROOT)))
         if _staged():  # already on main when the previous PR merged during this run
             _git("commit", "-q", "-m", c["subject"], "-m", f"{_origin(res, c)} into the {fam} {tgt} series.", "--trailer", SOB)
             commits += 1

@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import compare, filetree, patchdir, watch
+from . import compare, filetree, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -65,6 +65,7 @@ class Candidate:
     url: str = ""            # link to the patch upstream when the sha is local (patch-dir sources)
     upstream_file: str = ""  # file name kept from a patch-dir source
     follows: str = ""        # "<source>:<file>:<upstream commit>" for a file-tree sync
+    overlay: str = ""        # repo path of an overlay file synced from an overlay tree
     compare: dict = field(default_factory=dict)  # why our copy differs from upstream (T8)
 
 
@@ -449,9 +450,37 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
 
     lock_updates: dict[str, dict] = {}
-    for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree"]:
-        if not ft.get("target") or not ft.get("ref"):  # overlay folders are handled by the overlay sync
+    overlay_data: dict[str, str] = {}
+    for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree" and not s.get("target")]:
+        if not ft.get("ref"):  # the Arduino overlays live in its kernel branch and come with its patches
             continue
+        try:
+            with log.group(f"Sync the {ft['id']} overlays"):
+                ochanges, records = overlays.sync(ft, family, target)
+                errors = overlays.check(work, [b["dtb"] for b in fam.get("boards", [])], _overlay_target(target_dir(family, target)),
+                                        ochanges) if check_build and build.available() else {}
+                git("checkout", "-q", "--detach", "--force", series, cwd=work)
+                git("clean", "-q", "-fd", cwd=work)
+        except Exception as e:  # an extra source must never stop the backports
+            _problem(res, f"{ft['id']} could not be synced: {log.redact(str(e))[:300]}")
+            continue
+        lock_updates.setdefault(f"{ft['id']}/{target}", {}).update(records)
+        for ch in ochanges:
+            c = Candidate(sha=filetree.synthetic_sha(f"{ft['id']}/{target}/{ch.name}"), author=ft["id"], paths=[ch.path],
+                          subject=f"overlay: {ch.name}: {ch.action} from {ft['id']}", url=ch.url, overlay=ch.path,
+                          follows=f"{ft['id']}/{target}:{ch.name}:{ch.theirs}", reason=ch.reason)
+            if ch.name in errors:
+                c.status, c.reason = "conflict", f"does not build or apply: {errors[ch.name]}"
+            elif ch.data:
+                c.status = "picked"
+                overlay_data[c.sha] = ch.data
+            else:
+                c.status = "maybe"
+            ign = _ignored(c, target, rules)
+            if ign:
+                c.status, c.reason = "ignored", ign
+            res.candidates.append(c)
+    for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree" and s.get("target")]:
         try:
             with log.group(f"Follow the {ft['id']} files"):
                 changes, records = filetree.follow(ft, family, work, series, {**os.environ, **IDENTITY})
@@ -504,7 +533,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
 
     archive = target_dir(family, target) / "archive"
-    queue = res.by("picked")
+    queue = [c for c in res.by("picked") if not c.overlay]
     dtbs = [b["dtb"] for b in fam.get("boards", [])]
     applied: list = []
     for attempt in range(1, ROUNDS + 1):
@@ -559,6 +588,15 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     texts = _name_and_export(res, applied, work, archive, tconf, source, base_sha, family, target)
     applied = [(c, local) for c, local in applied if c.status == "picked"]
+    for c in res.candidates:  # overlays are files, not patches: written as they are
+        if c.overlay and c.status == "picked":
+            src, name, theirs = c.follows.split(":")
+            lock_updates.setdefault(src, {})[name] = theirs
+            c.patch_file = ""
+            if not dry_run:
+                (REPO_ROOT / c.overlay).parent.mkdir(parents=True, exist_ok=True)
+                (REPO_ROOT / c.overlay).write_text(overlay_data[c.sha])
+            log.ok(f"overlay {Path(c.overlay).name}")
     with log.group(f"Write {len(applied)} patches" + (" (dry run)" if dry_run else "")):
         for c, _ in applied:
             if c.follows:
@@ -577,6 +615,16 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
 
 ROUNDS = 6
+
+
+def _overlay_target(tdir: Path) -> str:
+    """Where Armbian copies archive/overlay, from overlay-directories in the patching config."""
+    cfg = tdir / "archive" / "0000.patching_config.yaml"
+    data = yaml.safe_load(cfg.read_text()) if cfg.exists() else {}
+    for d in (data or {}).get("overlay-directories", []):
+        if d.get("source") == "overlay":
+            return d["target"]
+    return "arch/arm64/boot/dts/qcom/overlay"
 
 
 def _problem(res: TrackResult, text: str) -> None:
@@ -693,7 +741,7 @@ def _verify_order(family: str, target: str, base_sha: str, archive: Path, new: d
 def explain_differences(res: TrackResult, cfg, tconf: dict, work: Path, series: str, archive_dir: Path, family: str,
                         target: str, lock: dict, vendor_range: str) -> None:
     """Task T8 for every file whose copy differs from upstream. Runs last, so it never takes budget from the picks."""
-    differing = [c for c in res.candidates if c.status == "maybe" and c.url and (c.follows or c.upstream_file)]
+    differing = [c for c in res.candidates if c.status == "maybe" and c.url and not c.overlay and (c.follows or c.upstream_file)]
     if not (differing and cfg.mode == "ci" and cfg.api_key):
         return
     ailog.section("Why our copies differ", f"{cfg.model_for('compare')} · {len(differing)} files")
