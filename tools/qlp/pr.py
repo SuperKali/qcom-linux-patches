@@ -40,9 +40,14 @@ def body(res: dict, log_url: str | None) -> str:
     repo = res["repo"].split("github.com/")[-1].removesuffix(".git")
     by = lambda st: [c for c in res["candidates"] if c["status"] == st]  # noqa: E731
     picked, conflicts, maybe, pending, skipped = by("picked"), by("conflict"), by("maybe"), by("pending"), by("skipped")
-    link = lambda c: _link(res["repo"], c["sha"])  # noqa: E731
+    def link(c: dict) -> str:  # patch-dir sources have local shas, link the file upstream instead
+        if c.get("url"):
+            return f"[{res['source']}]({c['url']})"
+        return _link(res["repo"], c["sha"])
+
+    what = "Patches" if any(c.get("url") for c in res["candidates"]) else "Commits"
     out = [
-        f"Commits from {repo} `{branch}` that the {fam} {tgt} series does not carry yet and that our boards need. "
+        f"{what} from {repo} `{branch}` that the {fam} {tgt} series does not carry yet and that our boards need. "
         "Each one was checked against our kernel config and device tree, assessed by the AI for relevance, "
         "and cherry-picked onto our series as its own commit, so you can drop any of them.",
         "",
@@ -180,7 +185,9 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
     risks = [(c.get("ai") or {}).get("risk") for c in picked]
     risk = next((r for r in ("high", "medium", "low") if r in risks), None)
     labels = labels_for("backport", fam, tgt, {res["source"]}, states, risk)
-    title = f"{fam}/{tgt}: backport {len(picked)} commit{'' if len(picked) == 1 else 's'} from {res['source']} {res['branch']}"
+    noun = "patch" if any(c.get("url") for c in picked) else "commit"
+    plural = "" if len(picked) == 1 else ("es" if noun == "patch" else "s")
+    title = f"{fam}/{tgt}: backport {len(picked)} {noun}{plural} from {res['source']} {res['branch']}"
     body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam}-{tgt}.md"
     body_file.write_text(text)
     if existing:

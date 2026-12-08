@@ -6,6 +6,7 @@ and only changes when the result changes. Patches the maintainer does not want g
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -26,6 +27,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, ordered_patch_files
+from . import patchdir
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -54,6 +56,8 @@ class Candidate:
     review: dict = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)
     patch_file: str = ""
+    url: str = ""            # link to the patch upstream when the sha is local (patch-dir sources)
+    upstream_file: str = ""  # file name kept from a patch-dir source
 
 
 @dataclass
@@ -220,7 +224,7 @@ def _patch_name(work: Path, number: int, commit: str = "HEAD") -> str:
         return Path(out.splitlines()[-1]).name
 
 
-def pick_all(queue: list, work: Path, series: str, limit: int, family: str, target: str) -> list:
+def pick_all(queue: list, work: Path, series: str, limit: int, family: str, target: str, mark: bool = True) -> list:
     """Cherry-pick the queue onto the series commit in order. Returns (candidate, local sha) for each one applied."""
     git("reset", "-q", "--hard", series, cwd=work)
     env = {**os.environ, **IDENTITY}
@@ -237,7 +241,7 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
         if len(applied) >= limit:
             c.status, c.reason = "pending", f"over the {limit} patch limit for one run"
             continue
-        r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "-x", "-s", c.sha],
+        r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", *(["-x"] if mark else []), "-s", c.sha],
                            cwd=work, capture_output=True, text=True, env=env)
         if r.returncode != 0:
             status = git("status", "--porcelain", cwd=work)
@@ -304,24 +308,33 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
 def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN, check_build: bool = True) -> TrackResult:
     fam = load_family(family)
     tconf = fam["targets"][target]
-    source = next(s for s in tconf["sources"] if s["kind"] == "vendor-branch")
+    source = next(s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir"))
+    rng = None
     lock = yaml.safe_load((REPO_ROOT / "families" / family / "armbian.lock.yaml").read_text())["targets"][target]
     ensure_cache()
 
-    with log.group(f"Find the newest {source['id']} branch"):
-        branch, tip = newest_branch(source["repo"], source["branch_pattern"])
-        tag = "v" + ".".join(str(n) for n in _version_key(branch))
-        log.info(f"{source['repo']} {branch} at {tip[:12]}, starts from {tag}")
+    if source["kind"] == "patch-dir":
+        with log.group(f"Apply the {source['id']} patch folder on the release it targets"):
+            rng = patchdir.build(source, family)
+            vbase, vtip, branch, merges = rng.base, rng.tip, rng.label, []
+            shas = git("-C", str(KERNEL_GIT), "rev-list", "--reverse", f"{vbase}..{vtip}").splitlines()
+            for name, why in rng.failed.items():
+                log.info(f"{name} does not apply on {rng.release}: {why}")
+    else:
+        with log.group(f"Find the newest {source['id']} branch"):
+            branch, tip = newest_branch(source["repo"], source["branch_pattern"])
+            tag = "v" + ".".join(str(n) for n in _version_key(branch))
+            log.info(f"{source['repo']} {branch} at {tip[:12]}, starts from {tag}")
 
-    with log.group(f"Fetch {tag} and {branch}"):
-        vbase = fetch_base(None, f"tag:{tag}")
-        n = ahead_by(source["repo"], vbase, branch)
-        depth = (n + 1) if n is not None else 1500
-        log.info(f"{branch} is {n if n is not None else 'an unknown number of'} commits ahead of {tag}, fetching depth {depth}")
-        vtip = fetch_vendor(source["repo"], branch, depth)
-        merges = git("-C", str(KERNEL_GIT), "rev-list", "--merges", f"{vbase}..{vtip}").splitlines()
-        shas = git("-C", str(KERNEL_GIT), "rev-list", "--reverse", "--no-merges", "--topo-order", f"{vbase}..{vtip}").splitlines()
-        log.ok(f"{len(shas)} commits to look at, {len(merges)} merges")
+        with log.group(f"Fetch {tag} and {branch}"):
+            vbase = fetch_base(None, f"tag:{tag}")
+            n = ahead_by(source["repo"], vbase, branch)
+            depth = (n + 1) if n is not None else 1500
+            log.info(f"{branch} is {n if n is not None else 'an unknown number of'} commits ahead of {tag}, fetching depth {depth}")
+            vtip = fetch_vendor(source["repo"], branch, depth)
+            merges = git("-C", str(KERNEL_GIT), "rev-list", "--merges", f"{vbase}..{vtip}").splitlines()
+            shas = git("-C", str(KERNEL_GIT), "rev-list", "--reverse", "--no-merges", "--topo-order", f"{vbase}..{vtip}").splitlines()
+            log.ok(f"{len(shas)} commits to look at, {len(merges)} merges")
 
     res = TrackResult(family, target, source["id"], source["repo"], branch, vtip, lock["KERNELBRANCH"],
                       merges=[m[:12] for m in merges])
@@ -346,11 +359,28 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                  f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
 
     rules = load_decisions(family)
+    archive_dir = target_dir(family, target) / "archive"
     with log.group("Sort the candidates"):
+        if rng:  # a patch that does not apply on the release ROCKNIX targets is listed, not proposed
+            for name, why in rng.failed.items():
+                if not (archive_dir / name).exists():
+                    res.candidates.append(Candidate(sha=hashlib.sha1(name.encode()).hexdigest(), subject=name, author="",
+                                                    paths=[], status="conflict", upstream_file=name,
+                                                    reason=f"does not apply on {rng.release} with the shared patches: {why}"))
         for sha in shas:
             c = commit_info(sha)
             res.candidates.append(c)
             why = _ignored(c, target, rules)
+            if rng:
+                c.url, c.upstream_file = rng.urls.get(sha, ""), rng.files.get(sha, "")
+                ours_file = archive_dir / c.upstream_file if c.upstream_file else None
+                if not why and ours_file and ours_file.exists():
+                    diff = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", sha], capture_output=True, text=True).stdout
+                    if patchdir.change_id(diff) == patchdir.change_id(ours_file.read_text(errors="replace")):
+                        c.status, c.reason = "carried", "same file, same change"
+                    else:
+                        c.status, c.reason = "maybe", f"{source['id']} changed {c.upstream_file} since our copy, compare by hand"
+                    continue
             if why:
                 c.status, c.reason = "ignored", why
             elif sha[:12] in ours["shas"] or c.patch_id in ours["patch_ids"]:
@@ -399,7 +429,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     applied: list = []
     for attempt in range(1, 4):
         with log.group(f"Cherry-pick {len(queue)} commits onto our series (attempt {attempt})"):
-            applied = pick_all(queue, work, series, limit, family, target)
+            applied = pick_all(queue, work, series, limit, family, target, mark=rng is None)
         if not applied:
             break
         excluded: dict[str, tuple[str, str]] = {}
@@ -441,11 +471,11 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     number = _next_number(archive, tconf.get("numbering", {}).get("mine", [700])[0])
     with log.group(f"Write {len(applied)} patches" + (" (dry run)" if dry_run else "")):
         for c, local in applied:
-            c.patch_file = _patch_name(work, number, local)
+            c.patch_file = c.upstream_file or _patch_name(work, number, local)  # patch-dir sources keep their file names
             if not dry_run:
                 (archive / c.patch_file).write_text(export_commit_as_patch(gitpython.Repo(work), local))
             log.ok(c.patch_file)
-            number += 1
+            number += 0 if c.upstream_file else 1
     return res
 
 

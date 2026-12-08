@@ -23,6 +23,7 @@ jobs:
           - { family: qcs6490, target: edge }
           - { family: sc8280xp, target: edge }
           - { family: qrb2210, target: edge }
+          - { family: sm8750, target: edge }
     steps:
       - name: Check out
         uses: actions/checkout@v4

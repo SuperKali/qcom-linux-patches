@@ -27,6 +27,14 @@ targets:
         repo: https://github.com/ROCKNIX/distribution.git
         ref: next
         path: projects/ROCKNIX/devices/SM8750/patches/linux
+        device: SM8750
+        version_file: projects/ROCKNIX/packages/linux/package.mk  # the kernel.org release ROCKNIX builds for SM8750
+        shared:  # applied before the device folder, as in the ROCKNIX build, not proposed themselves
+          - projects/ROCKNIX/packages/linux/patches/{version}
+          - projects/ROCKNIX/packages/linux/patches/mainline
+        paths: [arch/arm64/boot/dts/qcom/, drivers/gpu/drm/msm/, drivers/gpu/drm/panel/, sound/soc/qcom/, sound/soc/codecs/,
+                drivers/input/, drivers/leds/, drivers/net/wireless/ath/ath12k/, drivers/clk/qcom/, drivers/soc/qcom/,
+                drivers/pmdomain/qcom/, drivers/phy/qualcomm/, drivers/ufs/host/, drivers/power/]
 
       - id: stable
         kind: base-bump

@@ -20,7 +20,7 @@ models:              # per-task override; glm-5.3-flash reasoned 2-4x longer tha
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
-max_calls_per_run: 150   # each lookup turn of a review is a call, 3 families run at the same time
+max_calls_per_run: 110   # each lookup turn of a review is a call, 4 families run at the same time
 max_calls_per_window: 450     # calls in the last window_hours, across runs
 window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
 run_hours: 4.5                # later calls wait for the next night, so the AI window closes before the day
