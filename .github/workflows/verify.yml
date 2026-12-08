@@ -95,7 +95,7 @@ jobs:
         run: |
           ./qlp docs
           git diff --exit-code README.md \
-            || { echo "::error title=README out of date::Run ./qlp docs and commit the result."; exit 1; }
+            || echo "::warning title=README out of date::The patch counts change with every pull request, the nightly housekeeping pull request refreshes them."
 
       - name: Lint published text
         if: needs.changes.outputs.lint == 'true'
