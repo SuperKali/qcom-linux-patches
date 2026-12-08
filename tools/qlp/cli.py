@@ -215,9 +215,22 @@ def cmd_access_check(a: argparse.Namespace) -> int:
 def cmd_track(a: argparse.Namespace) -> int:
     from .ai.config import load_config
     from .layout import REPO_ROOT
-    from .track import save, summary, track
+    import json
+    import traceback
 
-    res = track(a.family[0], a.target, dry_run=a.dry_run, limit=a.limit, check_build=not a.no_build)
+    from .track import NoSource, save, summary, track
+
+    try:
+        res = track(a.family[0], a.target, dry_run=a.dry_run, limit=a.limit, check_build=not a.no_build)
+    except NoSource as e:
+        log.info(str(e))
+        return 0
+    except Exception as e:  # the status issue says the run crashed and links the log
+        if a.json:
+            Path(a.json).write_text(json.dumps({"family": a.family[0], "target": a.target,
+                                                "crashed": log.redact(f"{type(e).__name__}: {e}")[:500],
+                                                "where": log.redact(traceback.format_exc(limit=-3))[-1500:]}))
+        raise
     if a.all:
         r = Report(f"{a.family[0]}/{a.target}: every commit", ["Commit", "Subject", "Result", "Why", "Patch"])
         for c in res.candidates:

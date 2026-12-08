@@ -29,7 +29,7 @@ def test_pr_body_escapes_untrusted_subjects():
                 "conflicts": []},
                {"sha": "b" * 40, "subject": "z", "status": "conflict", "reason": "", "patch_file": "", "conflicts": ["f.c"]}]}
     text = body(res, "https://paste.superkali.me/abc")
-    assert "@dev" not in text and "1 commits we need did not apply cleanly" in text and "Full log: https://paste.superkali.me/abc" in text
+    assert "@dev" not in text and "1 commit we need did not apply cleanly" in text and "Full log: https://paste.superkali.me/abc" in text
 
 
 def test_change_id_ignores_context_signature_and_blank_lines():
@@ -66,3 +66,37 @@ def test_change_id_ignores_bullets_in_the_commit_message():
     diff = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n"
     ours = "From 0000 Mon Sep 17\nSubject: x\n\n- fixed this\n- and that\n---\n x | 2 +-\n\n" + diff.replace("1..2", "111111111111..222222222222") + "-- \nArmbian\n"
     assert change_id(ours) == change_id(diff)
+
+
+def test_folded_subjects_are_read_whole(tmp_path, monkeypatch):
+    from qlp import track
+
+    arch = tmp_path / "families" / "f" / "targets" / "edge" / "archive"
+    arch.mkdir(parents=True)
+    (arch / "0001-x.patch").write_text("From 0000 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] drm/msm/dp: a long subject\n that goes on\n\n"
+                                      "---\ndiff --git a/x b/x\n")
+    monkeypatch.setattr(track, "target_dir", lambda f, t: arch.parent)
+    keys = track.our_series("f", "edge")
+    assert "drm/msm/dp: a long subject that goes on" in keys["subjects"]
+
+
+def test_status_fingerprint_ignores_counts_and_follows_items():
+    from qlp.status import fingerprint, render
+
+    a = {"family": "f", "target": "edge", "problems": ["the AI answered none of the 12 commits"], "candidates": []}
+    b = {**a, "problems": ["the AI answered none of the 30 commits"]}
+    assert fingerprint(a) == fingerprint(b)
+    c = {**a, "candidates": [{"sha": "a" * 40, "status": "maybe", "subject": "s", "reason": "r"}]}
+    assert fingerprint(a) != fingerprint(c)
+    text = render(c, "https://log", None, None)
+    assert "1 item needs your call" in text and "qlp-status" in text and "@" not in text.split("<!--")[0]
+
+
+def test_first_free_number_stays_in_the_source_range(tmp_path):
+    from qlp.track import _first_free
+
+    for n in (5, 120, 304):
+        (tmp_path / f"{n:04d}-x.patch").write_text("x")
+    assert _first_free(tmp_path, 100, 299, set()) == 121
+    assert _first_free(tmp_path, 100, 299, {121}) == 122
+    assert _first_free(tmp_path, 300, 304, set()) is None

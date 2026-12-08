@@ -11,6 +11,7 @@ import json
 import os
 import time
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,7 @@ from . import ailog, build, evidence, log, relevance
 from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
-from .apply import apply_series, ordered_patch_files
+from .apply import apply_series, bare_files, ordered_patch_files
 from . import compare, filetree, patchdir
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
@@ -38,8 +39,13 @@ MAX_PER_RUN = 40
 IDENTITY = {"GIT_AUTHOR_NAME": "SuperKali", "GIT_AUTHOR_EMAIL": "hello@superkali.me",
             "GIT_COMMITTER_NAME": "SuperKali", "GIT_COMMITTER_EMAIL": "hello@superkali.me"}
 SUBJECT_PREFIX = re.compile(r"^(\[[^\]]*\]\s*|(FROMLIST|FROMGIT|UPSTREAM|BACKPORT|PENDING|ANDROID|WIP)\s*:\s*)+", re.I)
+SUBJECT = re.compile(r"^Subject: (.+(?:\n[ \t]+\S.*)*)", re.M)
 CHERRY = re.compile(r"\(cherry picked from commit ([0-9a-f]{12,40})\)")
 VERSION = re.compile(r"(\d+)")
+
+
+class NoSource(Exception):
+    pass
 
 
 @dataclass
@@ -76,6 +82,7 @@ class TrackResult:
     review_summary: str = ""
     build_seconds: float = 0.0
     extra_files: list[str] = field(default_factory=list)  # repo files the PR carries besides the patches
+    problems: list[str] = field(default_factory=list)     # what went wrong this run, for the status issue
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -148,8 +155,8 @@ def our_series(family: str, target: str) -> dict[str, set[str]]:
     keys = {"subjects": set(), "patch_ids": set(), "shas": set()}
     for pf in ordered_patch_files(target_dir(family, target) / "archive"):
         text = Path(pf.full_file_path()).read_text(errors="replace")
-        for m in re.finditer(r"^Subject: (.+)$", text, re.M):
-            keys["subjects"].add(norm_subject(m.group(1)))
+        for m in SUBJECT.finditer(text):  # mail headers fold long subjects onto indented lines
+            keys["subjects"].add(norm_subject(re.sub(r"\s*\n[ \t]+", " ", m.group(1))))
         keys["shas"] |= {s[:12] for s in CHERRY.findall(text)}
         pid = _patch_id(text)
         if pid:
@@ -214,11 +221,6 @@ def profile(family: str, target: str, base: str, chain: set[str], paths: list[st
     lines += [board_profile(family, b, work) for b in fam.get("boards", [])]
     lines.append(f"usual paths for this family: {', '.join(paths)}")
     return "\n".join(lines)
-
-
-def _next_number(archive: Path, limit: int) -> int:
-    nums = [int(p.name[:4]) for p in archive.glob("[0-9][0-9][0-9][0-9]-*.patch") if int(p.name[:4]) < limit]
-    return (max(nums) if nums else 0) + 1
 
 
 def _patch_name(work: Path, number: int, commit: str = "HEAD") -> str:
@@ -318,7 +320,9 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
 def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN, check_build: bool = True) -> TrackResult:
     fam = load_family(family)
     tconf = fam["targets"][target]
-    source = next(s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir"))
+    source = next((s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir")), None)
+    if source is None:
+        raise NoSource(f"{family}/{target} has no vendor-branch or patch-dir source to track")
     rng = None
     lock = yaml.safe_load((REPO_ROOT / "families" / family / "armbian.lock.yaml").read_text())["targets"][target]
     ensure_cache()
@@ -366,6 +370,12 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         applied = apply_series(family, target, work, after_each=commit_each)
         if applied.failed:
             raise RuntimeError(f"our series does not apply: {', '.join(applied.failed)}")
+        bare = bare_files(work, target_dir(family, target) / "archive")
+        if bare:  # dt/ and overlay/ files plus the DT Makefile, committed apart so blame can name them
+            git("add", "-A", cwd=work)
+            subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "patch: dt and overlay files of the archive"], cwd=work,
+                           check=True, env=env_id)
+            log.info(f"{len(bare)} bare DT and overlay files copied")
         git("add", "-A", cwd=work)
         subprocess.run(["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", f"{family}/{target} series"], cwd=work,
                        check=True, env={**os.environ, **IDENTITY})
@@ -382,10 +392,18 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     with log.group("Sort the candidates"):
         if rng:  # a patch that does not apply on the release ROCKNIX targets is listed, not proposed
             for name, why in rng.failed.items():
-                if not (archive_dir / name).exists():
-                    res.candidates.append(Candidate(sha=hashlib.sha1(name.encode()).hexdigest(), subject=name, author="",
-                                                    paths=[], status="conflict", upstream_file=name,
-                                                    reason=f"does not apply on {rng.release} with the shared patches: {why}"))
+                if (archive_dir / name).exists():
+                    continue
+                c = Candidate(sha=hashlib.sha1(name.encode()).hexdigest(), subject=name, author="", paths=[],
+                              upstream_file=name, url=rng.file_urls.get(name, ""))
+                ign = _ignored(c, target, rules)
+                if ign:
+                    c.status, c.reason = "ignored", ign
+                elif why.startswith("changes nothing"):
+                    c.status, c.reason = "skipped", f"{why}, already in the release"
+                else:
+                    c.status, c.reason = "conflict", f"does not apply on {rng.release} with the shared patches: {why}"
+                res.candidates.append(c)
         for sha in shas:
             c = commit_info(sha)
             res.candidates.append(c)
@@ -419,54 +437,28 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     lock_updates: dict[str, dict] = {}
     for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree"]:
-        if not ft.get("target") or not ft.get("ref"):  # overlay folders are copied, not patched into the tree
-            log.info(f"{ft['id']}: overlay tracking is not implemented yet, skipped")
+        if not ft.get("target") or not ft.get("ref"):  # overlay folders are handled by the overlay sync
             continue
         try:
             with log.group(f"Follow the {ft['id']} files"):
                 changes, records = filetree.follow(ft, family, work, series, {**os.environ, **IDENTITY})
         except Exception as e:  # an extra source must never stop the backports
-            log.warn(f"{ft['id']} could not be followed this run: {log.redact(str(e))[:300]}", title=f"{family}/{target}")
-            git("checkout", "-q", "--detach", series, cwd=work)
+            _problem(res, f"{ft['id']} could not be followed: {log.redact(str(e))[:300]}")
+            git("checkout", "-q", "--detach", "--force", series, cwd=work)
             continue
         lock_updates.setdefault(ft["id"], {}).update(records)
         for ch in changes:
             c = Candidate(sha=ch["sha"] or filetree.synthetic_sha(ch["name"]), author=ft["id"], paths=[ch["target"]],
                           subject=f"arm64: dts: qcom: {Path(ch['name']).stem}: sync with {ft['id']}",
                           status=ch["status"], reason=ch["reason"], url=ch["url"], follows=f"{ft['id']}:{ch['name']}:{ch['theirs']}")
+            ign = _ignored(c, target, rules)
+            if ign:
+                c.status, c.reason = "ignored", ign
             res.candidates.append(c)
 
     cfg = ai_config()
-    differing = [c for c in res.candidates if c.status == "maybe" and c.url]
-    if differing and cfg.mode == "ci" and cfg.api_key:
-        ailog.section("Why our copies differ", f"{cfg.model_for('compare')} · {len(differing)} files")
-        ailog.call_header()
-        ctx = {"work": work, "vendor_range": f"{vbase}..{vtip}", "series": series,
-               "armbian_dir": f"patch/kernel/{lock['KERNELPATCHDIR']}"}
-        def inputs(c: Candidate) -> tuple[str, str, list[str]]:
-            if c.follows:  # a followed file: our tree after the series against the upstream file
-                src, name, theirs_commit = c.follows.split(":")
-                target_path = c.paths[0]
-                ours_text = subprocess.run(["git", "show", f"{series}:{target_path}"], cwd=work, capture_output=True, text=True).stdout
-                repo = next(s["repo"] for s in tconf["sources"] if s["id"] == src)
-                theirs_text = filetree.content_at(repo, theirs_commit, c.url.split(f"/blob/{theirs_commit}/", 1)[-1]) or ""
-                return name, compare.file_diff(ours_text, theirs_text), compare.patches_touching(work, series, target_path)
-            ours_text = (archive_dir / c.upstream_file).read_text(errors="replace")  # a patch ROCKNIX changed after our copy
-            theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", c.sha],
-                                         capture_output=True, text=True).stdout
-            return c.upstream_file, compare.file_diff(patchdir.diff_body(ours_text), patchdir.diff_body(theirs_text)), \
-                [c.upstream_file]
-
-        for i, c in enumerate(differing, 1):
-            try:
-                name, diff, ours_from = inputs(c)
-                data = compare.explain(f"c{i}", name, diff, ours_from, c.url, family, ctx, cfg, REPO_ROOT / ".cache" / "ai")
-                if data:
-                    c.compare = data
-            except Exception as e:  # an explanation is a bonus, never a reason to stop
-                log.warn(f"could not explain {c.upstream_file or c.subject}: {log.redact(str(e))[:300]}", title=f"{family}/{target}")
-        ailog.flush_raw("Why our copies differ")
-
+    if cfg.mode == "ci" and not cfg.api_key:
+        _problem(res, f"the AI key {cfg.api_key_env} is not set, nothing was assessed or reviewed")
     prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
     ailog.section("AI assessment", f"{cfg.model_for('triage')} · {len(res.by('assess'))} commits the filters could not decide")
     titles = ", ".join(b.get("title", b["dtb"]) for b in fam.get("boards", []))
@@ -474,9 +466,16 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                       f"{len(prof.splitlines())} lines, sent with every call")
     with log.group("Board profile sent to the AI"):
         log.console.print(prof, markup=False, highlight=False)
-    answers = assess(res.by("assess"), family, lock["KERNELBRANCH"], prof, cfg, REPO_ROOT / ".cache" / "ai")
-    needed = {d for a in answers.values() if a["decision"] == "take" for d in a.get("depends_on", [])}
-    for c in res.by("assess"):
+    to_assess = res.by("assess")
+    try:
+        answers = assess(to_assess, family, lock["KERNELBRANCH"], prof, cfg, REPO_ROOT / ".cache" / "ai")
+    except Exception as e:  # the commits wait for the next run, the rest of the run goes on
+        _problem(res, f"the AI assessment stopped: {log.redact(str(e))[:300]}")
+        answers = {}
+    if to_assess and not answers and cfg.mode == "ci" and cfg.api_key:
+        _problem(res, f"the AI answered none of the {len(to_assess)} commits to assess (quota, rate limit, key or network)")
+    needed = {d for a in answers.values() if a["decision"] == "take" for d in a.get("depends_on", []) if len(d) >= 7}
+    for c in to_assess:
         a = answers.get(c.sha)
         if not a:
             c.status, c.reason = "pending", "waiting for the AI assessment"
@@ -495,7 +494,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     queue = res.by("picked")
     dtbs = [b["dtb"] for b in fam.get("boards", [])]
     applied: list = []
-    for attempt in range(1, 4):
+    for attempt in range(1, ROUNDS + 1):
         with log.group(f"Cherry-pick {len(queue)} commits onto our series (attempt {attempt})"):
             applied = pick_all(queue, work, series, limit, family, target, mark=rng is None)
         if not applied:
@@ -509,9 +508,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 built = per
                 targets = list(dict.fromkeys(t for ts in per.values() for t in ts))
                 failed = build.build(work, targets)
-                for sha in build.culprits(failed, [c for c, _ in applied], chain):
-                    t = next((t for t in failed if t in per.get(sha, []) or t in ("prepare", "olddefconfig")), "")
-                    excluded[sha] = ("conflict", f"does not build on our base: {t}")
+                excluded = _blame(failed, applied, per, chain, work, series, res)
             res.build_seconds = time.monotonic() - start
         elif check_build:
             log.warn("cross compiler not found, skipping the build check", title="build check")
@@ -519,8 +516,12 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             picks_table(queue, applied, res)
             ailog.section("AI review", f"{cfg.model_for('review')} · {len(applied)} backports · effort {cfg.effort_for('review')}, "
                           f"flagged ones again at {cfg.review_escalate}")
-            reviews, rsum = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai",
-                                   vendor_range=f"{vbase}..{vtip}")
+            try:
+                reviews, rsum = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai",
+                                       vendor_range=f"{vbase}..{vtip}")
+            except Exception as e:  # the patches stay proposed without a review, the PR says so
+                _problem(res, f"the AI review stopped: {log.redact(str(e))[:300]}")
+                reviews, rsum = {}, ""
             res.review_summary = rsum
             for c, _ in applied:
                 rv = reviews.get(c.sha)
@@ -535,22 +536,23 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 c.status, c.reason = excluded[c.sha]
                 log.warn(f"{c.sha[:12]} {c.subject}: {c.reason}", title=f"{family}/{target}")
         queue = [c for c in queue if c.sha not in excluded]
+    else:  # still excluding after the last round: propose nothing rather than patches nobody built and reviewed together
+        for c, _ in applied:
+            c.status, c.reason, c.review = "conflict", f"still unstable after {ROUNDS} rounds of exclusions", {}
+        _problem(res, f"the picks never settled after {ROUNDS} build and review rounds, nothing proposed")
+        applied = []
 
-    number = _next_number(archive, tconf.get("numbering", {}).get("mine", [700])[0])
-    syncs = _next_number(archive, 10000) if any(c.follows for c, _ in applied) else 0
-    syncs = max(syncs, 9001)  # file syncs are made on top of the whole series, so they sort after every patch
+    explain_differences(res, cfg, tconf, work, series, archive_dir, family, target, lock, f"{vbase}..{vtip}")
+
+    texts = _name_and_export(res, applied, work, archive, tconf, source, base_sha, family, target)
+    applied = [(c, local) for c, local in applied if c.status == "picked"]
     with log.group(f"Write {len(applied)} patches" + (" (dry run)" if dry_run else "")):
-        for c, local in applied:
-            if c.upstream_file:  # patch-dir sources keep their file names
-                c.patch_file = c.upstream_file
-            elif c.follows:
-                c.patch_file, syncs = _patch_name(work, syncs, local), syncs + 1
+        for c, _ in applied:
+            if c.follows:
                 src, name, theirs = c.follows.split(":")
                 lock_updates.setdefault(src, {})[name] = theirs
-            else:
-                c.patch_file, number = _patch_name(work, number, local), number + 1
             if not dry_run:
-                (archive / c.patch_file).write_text(export_commit_as_patch(gitpython.Repo(work), local))
+                (archive / c.patch_file).write_text(texts[c.sha])
             log.ok(c.patch_file)
         flock = filetree.load_lock(family)
         merged_lock = {k: {**flock.get(k, {}), **v} for k, v in lock_updates.items() if v}
@@ -559,6 +561,158 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             res.extra_files.append(str(path.relative_to(REPO_ROOT)))
             log.ok(f"{path.name} updated")
     return res
+
+
+ROUNDS = 6
+
+
+def _problem(res: TrackResult, text: str) -> None:
+    res.problems.append(text)
+    log.warn(text, title=f"{res.family}/{res.target}")
+
+
+def _blame(failed: dict[str, str], applied: list, per: dict, chain: set[str], work: Path, series: str,
+           res: TrackResult) -> dict[str, tuple[str, str]]:
+    """Which picks broke the build. A failure no pick explains is checked against the series alone."""
+    if not failed:
+        return {}
+    commits = [c for c, _ in applied]
+    out = {}
+    for sha in build.culprits(failed, commits, chain):
+        t = next((t for t in failed if t in per.get(sha, []) or t in ("prepare", "olddefconfig")), "")
+        out[sha] = ("conflict", f"does not build on our base: {t}")
+    if out:
+        return out
+    head = git("rev-parse", "HEAD", cwd=work)
+    git("checkout", "-q", "--detach", "--force", series, cwd=work)
+    alone = build.build(work, list(failed))
+    git("checkout", "-q", "--detach", "--force", head, cwd=work)
+    if alone:
+        _problem(res, f"our series alone does not build {', '.join(sorted(alone))[:200]}, picks kept")
+        return {}
+    why = f"the build of {', '.join(sorted(failed))[:120]} fails with these picks and the cause is unclear"
+    return {c.sha: ("conflict", why) for c in commits}
+
+
+def _number_range(tconf: dict, source: dict) -> tuple[int, int] | None:
+    r = tconf.get("numbering", {}).get(source["id"])
+    return (int(r[0]), int(r[1])) if isinstance(r, list) and len(r) == 2 else None
+
+
+def _numbers(archive: Path) -> set[int]:
+    return {int(p.name[:4]) for p in archive.glob("[0-9][0-9][0-9][0-9]-*.patch")}
+
+
+def _first_free(archive: Path, lo: int, hi: int, taken: set[int]) -> int | None:
+    """Next number after the highest one used in [lo, hi], or None when the range is full."""
+    inside = [n for n in _numbers(archive) | taken if lo <= n <= hi]
+    n = (max(inside) + 1) if inside else lo
+    return n if n <= hi else None
+
+
+def _name_and_export(res: TrackResult, applied: list, work: Path, archive: Path, tconf: dict, source: dict,
+                     base_sha: str, family: str, target: str) -> dict[str, str]:
+    """Name each pick, export it, and check the archive still applies in the order Armbian uses (file names).
+
+    Picks are tested on top of the whole series, but a number below our later patches makes Armbian apply them
+    earlier. If the archive does not apply that way, the picks are renumbered after every numbered patch, and the
+    ones that still break it are dropped.
+    """
+    if not applied:
+        return {}
+    repo = gitpython.Repo(work)
+    texts = {c.sha: export_commit_as_patch(repo, local) for c, local in applied}
+    mine = tconf.get("numbering", {}).get("mine", [700])[0]
+    span = _number_range(tconf, source)
+
+    def assign(late: bool) -> None:
+        taken: set[int] = set()
+        top = max([n for n in _numbers(archive) if n < 9000] or [0])
+        syncs = max([n for n in _numbers(archive) if 9000 <= n < 10000] or [9000])
+        for c, local in applied:
+            if c.upstream_file:  # patch-dir sources keep their file names
+                c.patch_file = c.upstream_file
+                continue
+            if c.follows:  # made on top of the whole series, so it sorts after every numbered patch
+                syncs += 1
+                n = syncs
+            elif late:
+                top += 1
+                n = top
+            else:
+                n = (_first_free(archive, *span, taken) if span else None) or \
+                    (max([x for x in _numbers(archive) | taken if x < mine] or [0]) + 1)
+            taken.add(n)
+            c.patch_file = _patch_name(work, n, local)
+
+    late = False
+    for _ in range(4):
+        assign(late)
+        live = [c for c, _ in applied if c.status == "picked"]
+        if not live:
+            break
+        bad = _verify_order(family, target, base_sha, archive, {c.patch_file: texts[c.sha] for c in live})
+        if not bad:
+            break
+        if not late and any(not c.upstream_file and not c.follows for c in live):
+            log.info(f"{', '.join(sorted(bad))[:200]} do not apply in Armbian's order, numbering the picks after the series")
+            late = True
+            continue
+        culprits = [c for c in live if c.patch_file in bad] or live
+        for c in culprits:
+            c.status, c.reason = "conflict", "does not apply in the order Armbian applies the patches"
+            _problem(res, f"{c.patch_file}: {c.reason}")
+    return texts
+
+
+def _verify_order(family: str, target: str, base_sha: str, archive: Path, new: dict[str, str]) -> set[str]:
+    """Apply the archive plus the new files on the base like Armbian does. Returns the files that fail."""
+    with tempfile.TemporaryDirectory() as tmp:
+        trial = Path(tmp) / "archive"
+        shutil.copytree(archive, trial)
+        for name, text in new.items():
+            (trial / name).write_text(text)
+        wt = worktree(f"verify-{family}-{target}", base_sha)
+        result = apply_series(family, target, wt, trial)
+    return {n.split(":")[0] for n in result.failed}
+
+
+def explain_differences(res: TrackResult, cfg, tconf: dict, work: Path, series: str, archive_dir: Path, family: str,
+                        target: str, lock: dict, vendor_range: str) -> None:
+    """Task T8 for every file whose copy differs from upstream. Runs last, so it never takes budget from the picks."""
+    differing = [c for c in res.candidates if c.status == "maybe" and c.url and (c.follows or c.upstream_file)]
+    if not (differing and cfg.mode == "ci" and cfg.api_key):
+        return
+    ailog.section("Why our copies differ", f"{cfg.model_for('compare')} · {len(differing)} files")
+    ailog.call_header()
+    ctx = {"work": work, "vendor_range": vendor_range, "series": series, "armbian_dir": f"patch/kernel/{lock['KERNELPATCHDIR']}"}
+
+    def inputs(c: Candidate) -> tuple[str, str, list[str]]:
+        if c.follows:  # a followed file: our tree after the series against the upstream file
+            src, name, theirs_commit = c.follows.split(":")
+            target_path = c.paths[0]
+            ours_text = subprocess.run(["git", "show", f"{series}:{target_path}"], cwd=work, capture_output=True, text=True).stdout
+            repo = next(s["repo"] for s in tconf["sources"] if s["id"] == src)
+            theirs_text = filetree.content_at(repo, theirs_commit, c.url.split(f"/blob/{theirs_commit}/", 1)[-1])
+            if theirs_text is None:
+                raise RuntimeError(f"cannot read {name} at {theirs_commit[:12]} upstream")
+            return name, compare.file_diff(ours_text, theirs_text), compare.patches_touching(work, series, target_path)
+        ours_text = (archive_dir / c.upstream_file).read_text(errors="replace")  # a patch ROCKNIX changed after our copy
+        theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=", c.sha], capture_output=True, text=True).stdout
+        return c.upstream_file, compare.file_diff(patchdir.diff_body(ours_text), patchdir.diff_body(theirs_text)), [c.upstream_file]
+
+    for i, c in enumerate(differing, 1):
+        try:
+            name, diff, ours_from = inputs(c)
+            data = compare.explain(f"c{i}", name, diff, ours_from, c.url, family, ctx, cfg, REPO_ROOT / ".cache" / "ai")
+            if data:
+                c.compare = data
+            elif getattr(compare, "DEFERRED", False):  # quota or rate limit: the rest waits for the next run
+                log.info(f"AI deferred, {len(differing) - i} explanations wait for the next run")
+                break
+        except Exception as e:  # an explanation is a bonus, never a reason to stop
+            log.warn(f"could not explain {c.upstream_file or c.subject}: {log.redact(str(e))[:300]}", title=f"{family}/{target}")
+    ailog.flush_raw("Why our copies differ")
 
 
 def save(res: TrackResult, path: Path) -> None:
