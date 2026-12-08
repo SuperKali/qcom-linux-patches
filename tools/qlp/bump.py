@@ -217,7 +217,11 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
                                    "how": "AI", "notes": answer[2], "confidence": answer[3]}
             return
         why = f"conflicts in {', '.join(conflicted) or 'unknown files'}"
-        plan.manual[file] = f"{why}, the AI answered {answer[0]}" if answer else why
+        if answer and answer[0] == "deferred":
+            why += ", the AI budget ran out and the next run tries again"
+        elif answer:
+            why += f", the AI answered {answer[0]}"
+        plan.manual[file] = why
         _clean(wt)
 
     apply_series(family, target, wt, archive, after_each=each)

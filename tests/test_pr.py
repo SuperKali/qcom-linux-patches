@@ -83,7 +83,8 @@ def test_bump_body_says_what_moves_and_stays_draft_with_manual_work():
         "resolved": {"0060-c.patch": {"text": "y", "how": "AI", "notes": ["kept @foo"], "confidence": "medium"}},
         "manual": {"0074-d.patch": "conflicts in sound/soc/qcom/qdsp6/q6apm.c"}}}
     text = pr.bump_body(res, None)
-    assert text.startswith("Moves edge from v7.3.1 to v7.3.8. 1 patch is dropped")
+    assert text.startswith("Moves edge from v7.3.1 to v7.3.8. 1 patch is dropped because the release carries it, 1 patch that applied with fuzz is refreshed and 1 patch is rebased.")
+    assert "1 patch still fails on v7.3.8 and needs a hand" in text
     assert 'KERNELBRANCH=\\"tag:v7.3.8\\"' not in text and 'KERNELBRANCH="tag:v7.3.8"' in text
     assert "`0074-d.patch`" in text and "stays a draft" in text
     assert "@foo" not in text
@@ -109,5 +110,5 @@ def test_refresh_body_keeps_kernelbranch():
         "to": "v7.3.9", "base": "tag:v7.3.8", "kind": "refresh", "ref": "branch:linux-7.3.y", "total": 98,
         "drop": [], "refresh": {"0010-a.patch": "x"}, "resolved": {}, "manual": {}}}
     text = pr.bump_body(res, None)
-    assert text.startswith("Refreshes edge for linux-7.3.y, now at v7.3.9. 0 patches are dropped")
+    assert text.startswith("Refreshes edge for linux-7.3.y, now at v7.3.9. 1 patch that applied with fuzz is refreshed.")
     assert "KERNELBRANCH stays as it is" in text and "draft" not in text

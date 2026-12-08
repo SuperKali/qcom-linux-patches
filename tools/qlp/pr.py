@@ -340,14 +340,18 @@ def bump_body(res: dict, log_url: str | None) -> str:
     n = lambda k: len(b[k])  # noqa: E731
     refresh = b.get("kind") == "refresh"
     lead = f"Refreshes {tgt} for {b['ref'].partition(':')[2]}, now at {new}." if refresh else f"Moves {tgt} from {old} to {new}."
-    out = [f"{lead} {_n(n('drop'), 'patch is', 'patches are')} dropped because the release carries "
-           f"{'it' if n('drop') == 1 else 'them'}, {n('refresh')} that applied with fuzz {'is' if n('refresh') == 1 else 'are'} "
-           f"refreshed, and {n('resolved')} {'is' if n('resolved') == 1 else 'are'} rebased.",
-           ""]
+    did = [f"{_n(n('drop'), 'patch is', 'patches are')} dropped because the release carries {'it' if n('drop') == 1 else 'them'}"
+           if n('drop') else "",
+           f"{_n(n('refresh'), 'patch that applied with fuzz is', 'patches that applied with fuzz are')} refreshed" if n('refresh') else "",
+           f"{_n(n('resolved'), 'patch is', 'patches are')} rebased" if n('resolved') else ""]
+    did = [d for d in did if d]
+    said = (", ".join(did[:-1]) + " and " + did[-1]) if len(did) > 1 else "".join(did)
+    out = [f"{lead} {said[0].upper() + said[1:]}." if said else lead, ""]
     out += ["KERNELBRANCH stays as it is, only patches change."] if refresh else \
         [f"When exporting, set `KERNELBRANCH=\"tag:{new}\"` for {tgt} in the Armbian family conf of {fam}."]
     if b["manual"]:
-        out += ["", f"{_n(n('manual'), 'patch still fails', 'patches still fail')} on {new} and need a hand, so this stays a draft:", ""]
+        out += ["", f"{_n(n('manual'), 'patch still fails', 'patches still fail')} on {new} and "
+                f"{'needs' if n('manual') == 1 else 'need'} a hand, so this stays a draft:", ""]
         out += [f"- `{f}`: {_esc(why)}" for f, why in b["manual"].items()]
     if b["resolved"]:
         out += ["", "| Rebased | How | Confidence | Notes |", "|:--|:--|:--|:--|"]
