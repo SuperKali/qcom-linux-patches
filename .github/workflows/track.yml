@@ -40,7 +40,7 @@ jobs:
         run: |
           pip install -r requirements.txt
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu ccache flex bison bc libssl-dev libelf-dev >/dev/null
+          sudo apt-get install -y -qq acl gcc-aarch64-linux-gnu ccache flex bison bc libssl-dev libelf-dev >/dev/null
 
       - name: Set up the log file
         run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
@@ -63,18 +63,25 @@ jobs:
           key: ai-usage-${{ github.run_id }}
           restore-keys: ai-usage-
 
-      - name: Get a bot token
-        id: app
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ vars.QLP_APP_ID }}
-          private-key: ${{ secrets.QLP_APP_PRIVATE_KEY }}
+      - name: Set up the build user  # make runs third-party code, keep it away from sudo and our environment
+        run: |
+          sudo useradd --system -M -d /nonexistent -s /usr/sbin/nologin qlpbuild
+          p="$GITHUB_WORKSPACE"
+          while [ "$p" != / ]; do sudo setfacl -m u:qlpbuild:x "$p"; p=$(dirname "$p"); done
+          mkdir -p .cache/ccache .cache/work
+          sudo chown -R qlpbuild .cache/ccache
+          setfacl -m "d:u:qlpbuild:rwx,d:u:$(id -un):rwx" .cache/work  # kernel worktrees made later inherit this
 
       - name: Find, assess, build and review new commits
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}  # read only: public API reads and rate limits, nothing is written here
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
+          QLP_BUILD_USER: qlpbuild
         run: ./qlp track --family ${{ matrix.family }} --target ${{ matrix.target }} --json "$RUNNER_TEMP/track.json"
+
+      - name: Take back the compiler cache
+        if: always()
+        run: sudo chown -R "$(id -un)" .cache/ccache
 
       - name: Keep the AI calls
         if: always()
@@ -109,7 +116,7 @@ jobs:
         continue-on-error: true
         run: ./qlp paste "$QLP_LOG_FILE" --title "track ${{ matrix.family }}/${{ matrix.target }}"
 
-      - name: Get a fresh bot token  # app tokens last one hour, a full assessment takes longer
+      - name: Get a bot token  # minted only now, the steps that run third-party code never hold it
         id: app_pr
         uses: actions/create-github-app-token@v2
         with:
