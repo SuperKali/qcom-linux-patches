@@ -56,3 +56,5 @@ review_escalate: max          # verdicts in review_recheck are asked again at th
 review_recheck: [block]       # a concern names what to check in code the AI cannot see, more reasoning does not change it
 summaries: false     # the deterministic PR table is usually enough
 triage: true
+compare_max_calls: 20   # explanations of differing copies per run, they run after the picks
+compare_tool_turns: 4   # lookup turns per explanation

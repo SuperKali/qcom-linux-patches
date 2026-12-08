@@ -32,7 +32,29 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 
 Every file here is a 1:1 copy of what armbian/build ships, so a series moves between the two repos without any conversion. `qlp check` compares the two on every push.
 
-A daily job will follow the trees these patches come from: Radxa, Arduino, ROCKNIX, the Radxa and Arduino overlays, Linux stable and the kernel mailing lists. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, and reviewed. What survives becomes a pull request here, one per board family and branch, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
+Every night the tracker follows the trees these patches come from: Radxa and Arduino kernel branches, the ROCKNIX patch folder and device trees, and the Radxa overlays. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, reviewed, and applied once more in the order Armbian uses. What survives becomes a pull request here, one per board family and branch, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
+
+Each run also looks around the series:
+
+- Mainline commits with a `Fixes:` tag for one of our patches are proposed first. A mainline revert of one of our patches is reported as a drop.
+- The series is applied on the newest stable release of its branch, which lists the patches a bump would drop and the ones it would break. The vendor branches get the same check.
+- New stable releases, a new mainline major, vendor branches of a newer major and the kernel ROCKNIX builds on are reported, since `family.yaml` follows fixed patterns.
+- Patches already in mainline are listed, as they go away with the next major.
+
+Changes made directly in armbian/build come back every night as one `armbian-import` pull request. A 3-way merge against the commit of the last import takes what Armbian changed and keeps what changed here first.
+
+### Status issues and commands
+
+Every run updates a `Status: <family>/<branch>` issue with its problems, the items that need a call and the notes above. It mentions the owner only when something new shows up, and closes itself when a run comes back clean, so an open status issue is the only thing to watch.
+
+On a bot pull request, a comment from the owner or a collaborator steers the next run:
+
+| Comment | Effect |
+|:--|:--|
+| `/skip <sha or file> [reason]` | never propose it again |
+| `/take <sha or file> [reason]` | propose it even if the AI was unsure or said skip |
+
+Both end up in `decisions/<family>.yaml`, carried by the same pull request.
 
 ## AI assistance
 
@@ -112,11 +134,13 @@ families/
     ├── family.yaml           boards, Armbian branches and upstream sources
     ├── boards/<board>.yaml   hardware profile with sources, for the AI
     ├── armbian.lock.yaml     generated: armbian/build commit, KERNELBRANCH, patch dir, config
+    ├── sources.lock.yaml     upstream versions of the followed device trees and overlays
     ├── targets/
     │   └── <branch>/
     │       ├── archive/      = patch/kernel/archive/<dir>/  (patches, overlay/, dt/)
     │       └── kernel.config = config/kernel/linux-<family>-<branch>.config
     └── u-boot/archive/       = patch/u-boot/<dir>/  (only where U-Boot is patched)
+decisions/<family>.yaml       /skip and /take rules, written from PR comments
 tools/qlp/                    the qlp command line
 tools/qlp/ai/                 prompts, response schemas, checks and provider calls
 ai.yaml                       AI provider, model and limits
@@ -136,6 +160,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `./qlp import --armbian <clone>` | Copy every family from armbian/build (`upstream/main` by default) |
 | `./qlp check --armbian <clone>` | Fail if anything differs from armbian/build, byte for byte |
 | `./qlp export --dest <checkout>` | Write the files back into an armbian/build checkout |
+| `./qlp reconcile --armbian <clone>` | Show what changed in armbian/build since the last import, `--write` to take it |
 | `./qlp apply-check` | Apply each series on its base with GNU `patch -N`, as Armbian does |
 | `./qlp docs` | Refresh the board table in this README |
 | `./qlp ai` | Show the AI settings and prompt sizes |

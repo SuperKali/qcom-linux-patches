@@ -37,7 +37,8 @@ def _esc(text: str) -> str:
 
 def _link(res: dict, c: dict) -> str:
     if c.get("url"):
-        return f"[{_esc(c.get('upstream_file') or res.get('source', 'upstream'))}]({c['url']})"
+        name = c.get("upstream_file") or (c.get("follows") or "").split(":")[1:2] or [res.get("source", "upstream")]
+        return f"[{_esc(name if isinstance(name, str) else name[0])}]({c['url']})"
     repo = (c.get("origin") or res.get("repo", "")).removesuffix(".git")
     return f"[`{c['sha'][:12]}`]({repo}/commit/{c['sha']})" if repo.startswith("https://github.com/") else f"`{c['sha'][:12]}`"
 
