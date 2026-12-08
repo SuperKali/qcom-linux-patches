@@ -26,6 +26,52 @@ def test_bot_branch_starts_from_main_as_it_is_now(tmp_path, monkeypatch):
     patch.write_text("patch\n")
     monkeypatch.setattr(pr, "REPO_ROOT", work)
     monkeypatch.setenv("CI", "true")
-    pr._on_latest_main("bot/f-edge", str(origin), [patch])
+    saved = pr._snapshot([patch])
+    pr._git("fetch", "-q", str(origin), "+refs/heads/main:refs/remotes/origin/main")
+    pr._from_main("bot/f-edge", str(origin), saved)
     assert (work / "track.yml").read_text() == "v2\n" and patch.read_text() == "patch\n"
     assert _git(work, "rev-parse", "HEAD") == _git(work, "rev-parse", "refs/remotes/origin/main")
+
+
+def _res():
+    cands = [
+        {"sha": "a" * 40, "status": "picked", "subject": "drm/msm/dp: fix HPD", "patch_file": "0101-a.patch", "reason": "r",
+         "ai": {"risk": "medium"}, "review": {"verdict": "concern", "notes": ["check the lock"], "test": "t"}},
+        {"sha": "b" * 40, "status": "picked", "subject": "iris: fix leak", "patch_file": "0102-b.patch", "reason": "r",
+         "fixes": "0050-iris.patch"},
+        {"sha": "c" * 40, "status": "skipped", "subject": "other", "patch_file": "", "reason": "r"},
+    ]
+    groups = [{"id": "topic-drm-msm-dp-111111", "key": "topic:drm/msm/dp|x", "shas": ["a" * 40], "title": "drm/msm/dp: fix HPD",
+               "text": "HPD was lost on replug. The fix rereads the status.", "test": "replug HDMI twice", "risk": "medium",
+               "described_by": "ai"},
+              {"id": "fix-iris-222222", "key": "fix:bbbb", "shas": ["b" * 40], "title": "iris: fix leak", "text": "", "test": "",
+               "risk": "", "described_by": "rules"}]
+    return {"family": "f", "target": "edge", "source": "radxa", "repo": "https://github.com/radxa/kernel", "branch": "linux-7.3.6",
+            "candidates": cands, "groups": groups}
+
+
+def test_fix_groups_come_first_and_old_results_make_one_group():
+    res = _res()
+    assert [g["id"] for g in pr.groups_of(res)] == ["fix-iris-222222", "topic-drm-msm-dp-111111"]
+    old = {**res, "groups": []}
+    assert len(pr.groups_of(old)) == 1 and len(pr.groups_of(old)[0]["shas"]) == 2
+
+
+def test_group_body_carries_the_refs_and_no_mentions():
+    res = _res()
+    text = pr.body(res, res["groups"][0], "https://log")
+    assert text.startswith("HPD was lost on replug.") and "replug HDMI twice" in text and "check the lock" in text
+    assert "<!-- qlp-group topic-drm-msm-dp-111111 refs=aaaaaaaaaaaa -->" in text
+    assert "@" not in text and "0102-b.patch" not in text
+
+
+def test_closing_a_pr_without_merging_skips_its_patches():
+    from qlp import commands
+
+    body = "x\n<!-- qlp-group fix-iris-222222 refs=bbbbbbbbbbbb,0501-foo.patch -->\n"
+    pr_ = {"number": 7, "state": "closed", "merged_at": None, "labels": [], "body": body, "head": {"ref": "bot/f-edge/fix-iris"}}
+    assert [c["ref"] for c in commands.rejected(pr_)] == ["bbbbbbbbbbbb", "0501-foo.patch"]
+    assert commands.rejected({**pr_, "merged_at": "2026-12-08"}) == []
+    assert commands.rejected({**pr_, "labels": [{"name": "superseded"}]}) == []
+    others = [{"head": {"ref": "bot/f-vendor/x"}}, {"head": {"ref": "bot/f-edge"}}, pr_]
+    assert len(commands.ours(others, "f", "edge")) == 2

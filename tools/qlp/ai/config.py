@@ -39,7 +39,7 @@ class AIConfig:
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
     context_lines: int = 20             # lines around each conflict on the first try
     context_lines_retry: int = 80       # one retry when the model answers needs_context
-    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 1500, "diagnose": 1000, "triage": 4000, "review": 4000, "compare": 16000})
+    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 6000, "diagnose": 1000, "triage": 4000, "review": 4000, "compare": 16000})
     max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
     thinking: object = "default"        # default | disabled | enabled, or a dict per schema name like models
@@ -49,7 +49,7 @@ class AIConfig:
     review_escalate: str = "max"        # effort for a second look at patches the first review flagged, or off
     review_recheck: list = field(default_factory=lambda: ["block"])  # verdicts that get the second look
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
-    summaries: bool = False             # T4 PR summaries, the deterministic table is usually enough
+    summaries: bool = True              # T4 pull request descriptions, one call per new group
     triage: bool = True                 # T6 relevance triage of commits the filters could not decide
     prompt_version: str = "v2"
     extra_headers: dict = field(default_factory=dict)

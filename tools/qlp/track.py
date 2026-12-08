@@ -1,6 +1,6 @@
 """Track a vendor branch and backport what our series is missing.
 
-Stateless by design: every run starts from main, so the rolling pull request is rebuilt from scratch
+Stateless by design: every run starts from main, so the pull requests are rebuilt from scratch
 and only changes when the result changes. Patches the maintainer does not want go in decisions/<family>.yaml.
 """
 
@@ -28,7 +28,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
-from . import bump, commands, compare, fixes, filetree, overlays, patchdir, watch
+from . import bump, commands, compare, describe, fixes, filetree, groups, overlays, patchdir, watch
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -87,6 +87,7 @@ class TrackResult:
     extra_files: list[str] = field(default_factory=list)  # repo files the PR carries besides the patches
     problems: list[str] = field(default_factory=list)     # what went wrong this run, for the status issue
     notes: list[str] = field(default_factory=list)        # worth knowing, does not keep the status issue open
+    groups: list[dict] = field(default_factory=list)      # one pull request each, see groups.py
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -224,6 +225,38 @@ def profile(family: str, target: str, base: str, chain: set[str], paths: list[st
     lines += [board_profile(family, b, work) for b in fam.get("boards", [])]
     lines.append(f"usual paths for this family: {', '.join(paths)}")
     return "\n".join(lines)
+
+
+def _split(res: TrackResult, applied: list, texts: dict[str, str], work: Path, series: str, archive: Path, base_sha: str,
+           family: str, target: str, fam: dict, cfg) -> None:
+    """One pull request per series or topic. Each group is exported on the series alone, so it merges without the others."""
+    picked = [c for c in res.candidates if c.status == "picked"]
+    if not picked:
+        return
+    local = {c.sha: sha for c, sha in applied}
+    plan, alone = groups.standalone(groups.plan(picked, work), local, work, series, IDENTITY)
+    if len(plan) > 1:
+        repo = gitpython.Repo(work)
+        for sha, commit in alone.items():
+            texts[sha] = export_commit_as_patch(repo, commit)
+        by = {c.sha: c for c in picked}
+        for g in plan:
+            mine = {by[s].patch_file: texts[s] for s in g.shas if s in local}
+            bad = _verify_order(family, target, base_sha, archive, mine) if mine else set()
+            for s in g.shas:
+                if s in local and by[s].patch_file in bad:
+                    by[s].status, by[s].reason = "conflict", "does not apply alone in the order Armbian applies the patches"
+                    _problem(res, f"{by[s].patch_file}: {by[s].reason}")
+            g.shas = [s for s in g.shas if by[s].status == "picked"]
+        plan = [g for g in plan if g.shas]
+    by = {c.sha: c for c in res.candidates}
+    boards = ", ".join(b.get("title", b["dtb"]) for b in fam.get("boards", []))
+    describe.describe(plan, by, family, boards, work, cfg, REPO_ROOT / ".cache" / "ai")
+    res.groups = [g.as_dict() for g in plan]
+    rows = [[str(len(g.shas)), g.id, escape(g.title), g.described_by] for g in plan]
+    ailog.section("Pull requests", f"{len(plan)} groups, each one applies on our series alone")
+    ailog.table([("picks", {"min_width": 5}), ("branch", {"style": "dim", "max_width": 44, "overflow": "ellipsis"}),
+                 ("title", {"max_width": 70, "overflow": "ellipsis"}), ("text", {"style": "dim"})], rows)
 
 
 def _patch_name(work: Path, number: int, commit: str = "HEAD") -> str:
@@ -645,6 +678,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     texts = _name_and_export(res, applied, work, archive, tconf, source, base_sha, family, target)
     applied = [(c, local) for c, local in applied if c.status == "picked"]
+    _split(res, applied, texts, work, series, archive, base_sha, family, target, fam, cfg)
     for c in res.candidates:  # overlays are files, not patches: written as they are
         if c.overlay and c.status == "picked":
             src, name, theirs = c.follows.split(":")

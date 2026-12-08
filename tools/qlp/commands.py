@@ -1,7 +1,10 @@
-"""Maintainer commands written as comments on the rolling PR, read by the next run.
+"""Maintainer commands written as comments on the bot pull requests, read by the next run.
 
   /skip <sha, patch file or upstream file> [reason]   never propose it again
   /take <sha, patch file or upstream file> [reason]   propose it even if the AI was unsure or said skip
+
+Closing a bot pull request without merging it skips every patch in it, the same as a /skip for each one.
+Pull requests the bot closed itself carry the superseded label and do not count.
 
 Only comments from the owner, members and collaborators count. The command becomes a rule in
 decisions/<family>.yaml, carried by the same PR, so it is kept once the PR is merged. The comment text is
@@ -22,6 +25,7 @@ from . import log
 from .layout import REPO_ROOT
 
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+GROUP = re.compile(r"<!-- qlp-group \S+ refs=([^ ]*) -->")
 COMMAND = re.compile(r"^/(skip|take)\s+(\S+)(?:\s+(.{0,200}))?\s*$", re.M)
 
 
@@ -33,15 +37,30 @@ def _api(path: str) -> list | dict:
         return json.loads(r.read())
 
 
+def ours(prs: list[dict], family: str, target: str) -> list[dict]:
+    head = f"bot/{family}-{target}"
+    return [p for p in prs if p["head"]["ref"] == head or p["head"]["ref"].startswith(head + "/")]
+
+
+def rejected(pr: dict) -> list[dict]:
+    """A bot pull request the maintainer closed without merging: one skip per patch it carried."""
+    if pr["state"] != "closed" or pr.get("merged_at") or any(l["name"] == "superseded" for l in pr.get("labels", [])):
+        return []
+    m = GROUP.search(pr.get("body") or "")
+    return [{"action": "skip", "ref": ref, "reason": f"closed without merging in #{pr['number']}", "by": "maintainer",
+             "pr": pr["number"]} for ref in (m.group(1).split(",") if m and m.group(1) else [])]
+
+
 def read(family: str, target: str) -> list[dict]:
-    """Commands on the latest bot PR of this target, open or closed. Empty outside GitHub Actions."""
+    """Commands on the open bot PRs of this target and the recently closed ones. Empty outside GitHub Actions."""
     repo = os.environ.get("GITHUB_REPOSITORY")
     if not repo:
         return []
-    owner = repo.split("/")[0]
-    prs = _api(f"repos/{repo}/pulls?state=all&head={owner}:bot/{family}-{target}&per_page=5")
+    prs = ours(_api(f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100"), family, target)
     out = []
-    for pr in prs[:3]:
+    recent = [p for p in prs if p["state"] == "open"] + [p for p in prs if p["state"] == "closed"][:20]
+    for pr in recent:
+        out += rejected(pr)
         for c in _api(f"repos/{repo}/issues/{pr['number']}/comments?per_page=100"):
             if c.get("author_association") not in TRUSTED:
                 continue

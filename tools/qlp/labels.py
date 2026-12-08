@@ -34,6 +34,8 @@ STATIC = {
     "risk: medium": ("bf8700", "Driver logic changes"),
     "risk: low": ("2da44e", "Device tree, docs or cosmetic changes"),
     "bot": ("ededed", "Opened by qlp"),
+    "housekeeping": ("ededed", "Maintainer decisions and README refresh recorded by the bot"),
+    "superseded": ("8c959f", "Closed by the bot, replaced by another pull request or no longer needed"),
 }
 
 

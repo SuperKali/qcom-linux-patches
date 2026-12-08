@@ -43,6 +43,14 @@ def _link(res: dict, c: dict) -> str:
     return f"[`{c['sha'][:12]}`]({repo}/commit/{c['sha']})" if repo.startswith("https://github.com/") else f"`{c['sha'][:12]}`"
 
 
+def _details(title: str, header: list[str], rows: list[str], limit: int = SHOW) -> list[str]:
+    out = ["", f"<details><summary>{title}</summary>", "", "| " + " | ".join(header) + " |", "|" + "|".join([":--"] * len(header)) + "|"]
+    out += rows[:limit]
+    if len(rows) > limit:
+        out.append("| " + " | ".join([""] * (len(header) - 1) + [f"and {len(rows) - limit} more in the log"]) + " |")
+    return out + ["", "</details>"]
+
+
 def problems_of(res: dict) -> list[str]:
     out = []
     if res.get("crashed"):
@@ -58,7 +66,7 @@ def fingerprint(res: dict) -> str:
     return hashlib.sha1("\n".join(keys).encode()).hexdigest()[:16]
 
 
-def render(res: dict, log_url: str | None, run_url: str | None, pr: str | None) -> str:
+def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) -> str:
     fam, tgt = res["family"], res["target"]
     cands = res.get("candidates", [])
     need = [c for c in cands if c["status"] in ("conflict", "maybe")]
@@ -68,7 +76,10 @@ def render(res: dict, log_url: str | None, run_url: str | None, pr: str | None) 
     out = [f"Last run {when}" + (f" · {links}" if links else "")]
     if res.get("branch"):
         out.append(f"Tracking {res.get('source', '')} `{res['branch']}` on `{res.get('base', '')}`.")
-    out.append(f"Pull request: {pr}" if pr else "Pull request: none open")
+    out += (["", "**Pull requests**", ""] + [f"- {_esc(p)}" for p in prs]) if prs else ["Pull requests: none open"]
+    waiting = res.get("waiting") or []
+    if waiting:
+        out.append(f"{len(waiting)} more wait until fewer than 10 are open: " + ", ".join(_esc(t) for t in waiting[:SHOW]) + ".")
     probs = problems_of(res)
     out += ["", "**Problems**", ""] + ([f"- {_esc(p)}" for p in probs] if probs else ["None."])
     if res.get("where"):
@@ -80,6 +91,20 @@ def render(res: dict, log_url: str | None, run_url: str | None, pr: str | None) 
         out += [f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status']} | {_esc(c['reason'])} |" for c in need[:SHOW]]
         if len(need) > SHOW:
             out.append(f"| | | | and {len(need) - SHOW} more in the log |")
+    explained = [c for c in need if c.get("compare")]
+    if explained:
+        rows = []
+        for c in explained:
+            name = c.get("upstream_file") or c["subject"]
+            for i in c["compare"]["items"]:
+                ev = ", ".join(i.get("evidence") or []) or "-"
+                rows.append(f"| `{_esc(name)}` | {_esc(i['change'])} | {i['verdict']} | {_esc(i['why'])} | {_esc(ev)} |")
+        out += _details(f"Why {len(explained)} of our copies differ from upstream", ["File", "Difference", "Verdict", "Why", "Evidence"],
+                        rows, 60)
+    skipped = [c for c in cands if c["status"] == "skipped"]
+    if skipped:
+        out += _details(f"{len(skipped)} skipped this run", ["Upstream", "Subject", "Why"],
+                        [f"| {_link(res, c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in skipped])
     if res.get("notes"):
         out += ["", "**Notes**", ""] + [f"- {_esc(n)}" for n in res["notes"]]
     if pending:
@@ -88,12 +113,12 @@ def render(res: dict, log_url: str | None, run_url: str | None, pr: str | None) 
     return "\n".join(out) + "\n"
 
 
-def update(res: dict, log_url: str | None, pr: str | None) -> None:
+def update(res: dict, log_url: str | None, prs: list[str]) -> None:
     fam, tgt = res["family"], res["target"]
     title = f"Status: {fam}/{tgt}"
     server, repo, run = (os.environ.get(k, "") for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
     run_url = f"{server}/{repo}/actions/runs/{run}" if server and repo and run else None
-    text = render(res, log_url, run_url, pr)
+    text = render(res, log_url, run_url, prs)
     attention = bool(problems_of(res) or any(c["status"] in ("conflict", "maybe") for c in res.get("candidates", [])))
     owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "")
     _gh("label", "create", LABEL[0], "--color", LABEL[1], "--description", LABEL[2], "--force")

@@ -1,0 +1,56 @@
+import subprocess as sp
+from types import SimpleNamespace
+
+from qlp import groups
+
+
+def _c(sha, subject, author="Radxa", paths=(), **kw):
+    base = {"follows": "", "overlay": "", "fixes": "", "upstream_file": "", "ai": {}, "reason": "", "review": {}}
+    return SimpleNamespace(sha=sha, subject=subject, author=author, paths=list(paths), **{**base, **kw})
+
+
+def test_series_id_drops_the_patch_number():
+    assert groups.series_id("x\nLink: https://lore.kernel.org/r/20251201-dp-hpd-v3-2-abcdef123456@oss.qualcomm.com\n") == \
+        "20251201-dp-hpd-v3"
+    assert groups.series_id("Link: https://patch.msgid.link/20251201101010.1234-3-me@host.org") == "20251201101010.1234"
+    assert groups.series_id("no link") == ""
+
+
+def test_plan_groups_by_series_date_fix_and_sync(monkeypatch):
+    info = {"1": (1000, "Link: https://lore.kernel.org/r/2025-dp-v2-1-aa@x"), "2": (5000, "Link: https://lore.kernel.org/r/2025-dp-v2-2-bb@x"),
+            "3": (2000, ""), "4": (2060, ""), "8": (9000, "")}
+    monkeypatch.setattr(groups, "_info", lambda work, sha: info.get(sha, (0, "")))
+    picks = [_c("1", "drm/msm/dp: a"), _c("3", "PCI: dwc: x", author="A"), _c("4", "PCI: qcom: y", author="B"),
+             _c("2", "drm/msm/dp: b"), _c("5", "iris: fix", fixes="0050-iris.patch"),
+             _c("6", "overlay", overlay="families/f/x.dtso", follows="radxa:x.dtso:abc"),
+             _c("7", "media: foo", ai={"depends_on": ["5555555"]}), _c("8", "clk: qcom: z")]
+    picks[4].sha = "5555555" + "0" * 33
+    plan = groups.plan(picks, None)
+    assert [g.shas for g in plan] == [["1", "2"], ["3", "4"], [picks[4].sha, "7"], ["6"], ["8"]]
+    assert plan[3].id == "sync-files" and plan[0].id.startswith("series-drm-msm-dp-a-")
+    assert plan[1].id.startswith("series-pci-dwc-x-") and plan[1].id == groups.plan(picks, None)[1].id
+
+
+def _git(cwd, *a):
+    return sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_group_that_needs_another_one_is_merged(tmp_path):
+    w = tmp_path
+    _git(w, "init", "-q", "-b", "main")
+    (w / "a.c").write_text("one\n")
+    (w / "b.c").write_text("x\n")
+    _git(w, "add", "."), _git(w, "commit", "-qm", "base")
+    series = _git(w, "rev-parse", "HEAD")
+    (w / "a.c").write_text("one\ntwo\n"); _git(w, "commit", "-qam", "A1")
+    a1 = _git(w, "rev-parse", "HEAD")
+    (w / "b.c").write_text("y\n"); _git(w, "commit", "-qam", "B")
+    b = _git(w, "rev-parse", "HEAD")
+    (w / "a.c").write_text("one\ntwo\nthree\n"); _git(w, "commit", "-qam", "C needs A1")
+    c = _git(w, "rev-parse", "HEAD")
+    plan = [groups.Group("ga", "k1", ["A1"], paths=["a.c"]), groups.Group("gb", "k2", ["B"], paths=["b.c"]),
+            groups.Group("gc", "k3", ["C"], paths=["a.c"])]
+    ident = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    out, alone = groups.standalone(plan, {"A1": a1, "B": b, "C": c}, w, series, ident)
+    assert [(g.id, g.shas) for g in out] == [("ga", ["A1", "C"]), ("gb", ["B"])]
+    assert set(alone) == {"A1", "B", "C"}

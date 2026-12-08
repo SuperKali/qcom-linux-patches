@@ -28,8 +28,10 @@ def test_pr_body_escapes_untrusted_subjects():
                {"sha": "a" * 40, "subject": "x: y @dev", "status": "picked", "reason": "touches x", "patch_file": "0119-x.patch",
                 "conflicts": []},
                {"sha": "b" * 40, "subject": "z", "status": "conflict", "reason": "", "patch_file": "", "conflicts": ["f.c"]}]}
-    text = body(res, "https://paste.superkali.me/abc")
-    assert "@dev" not in text and "1 commit we need did not apply cleanly" in text and "Full log: https://paste.superkali.me/abc" in text
+    from qlp.pr import groups_of
+
+    text = body(res, groups_of(res)[0], "https://paste.superkali.me/abc")
+    assert "@dev" not in text and "x: y &#64;dev" in text and "Full log: https://paste.superkali.me/abc" in text
 
 
 def test_change_id_ignores_context_signature_and_blank_lines():
@@ -88,7 +90,7 @@ def test_status_fingerprint_ignores_counts_and_follows_items():
     assert fingerprint(a) == fingerprint(b)
     c = {**a, "candidates": [{"sha": "a" * 40, "status": "maybe", "subject": "s", "reason": "r"}]}
     assert fingerprint(a) != fingerprint(c)
-    text = render(c, "https://log", None, None)
+    text = render(c, "https://log", None, [])
     assert "1 item needs your call" in text and "qlp-status" in text and "@" not in text.split("<!--")[0]
 
 

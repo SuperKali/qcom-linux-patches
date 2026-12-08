@@ -2,44 +2,31 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "lines"
+    "title",
+    "text",
+    "test",
+    "risk"
   ],
   "properties": {
-    "lines": {
-      "type": "array",
-      "maxItems": 60,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "sha",
-          "text",
-          "risk",
-          "test_hint"
-        ],
-        "properties": {
-          "sha": {
-            "type": "string",
-            "maxLength": 40
-          },
-          "text": {
-            "type": "string",
-            "maxLength": 220
-          },
-          "risk": {
-            "type": "string",
-            "enum": [
-              "low",
-              "medium",
-              "high"
-            ]
-          },
-          "test_hint": {
-            "type": "string",
-            "maxLength": 160
-          }
-        }
-      }
+    "title": {
+      "type": "string",
+      "maxLength": 90
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 700
+    },
+    "test": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "risk": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
     }
   }
 }

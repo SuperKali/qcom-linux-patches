@@ -1,4 +1,4 @@
-"""Turn a track result into the rolling pull request: one commit per patch, a short body, labels."""
+"""Turn a track result into pull requests, one per group of picks: one commit per patch, a short body, labels."""
 
 from __future__ import annotations
 
@@ -9,11 +9,10 @@ import subprocess
 from pathlib import Path
 
 from . import log, prose
-from .labels import labels_for
+from .labels import definitions, labels_for
 from .layout import REPO_ROOT, target_dir
 
 SOB = "Signed-off-by: SuperKali <hello@superkali.me>"
-SHOW = 40
 
 
 def _esc(text: str) -> str:
@@ -30,86 +29,48 @@ def _n(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def _section(title: str, intro: str, header: list[str], rows: list[str], limit: int = SHOW) -> list[str]:
-    out = ["", f"<details><summary>{title}</summary>", "", intro, "", "| " + " | ".join(header) + " |",
-           "|" + "|".join([":--"] * len(header)) + "|"]
-    out += rows[:limit]
-    if len(rows) > limit:
-        out.append("| " + " | ".join([""] * (len(header) - 1) + [f"and {len(rows) - limit} more in the full log"]) + " |")
-    return out + ["", "</details>"]
+def _picks(res: dict, g: dict) -> list[dict]:
+    by = {c["sha"]: c for c in res["candidates"]}
+    return [by[s] for s in g["shas"] if s in by]
 
 
-def body(res: dict, log_url: str | None) -> str:
-    fam, tgt, branch = res["family"], res["target"], res["branch"]
-    repo = res["repo"].split("github.com/")[-1].removesuffix(".git")
-    by = lambda st: [c for c in res["candidates"] if c["status"] == st]  # noqa: E731
-    picked, conflicts, maybe, pending, skipped = by("picked"), by("conflict"), by("maybe"), by("pending"), by("skipped")
+def refs(c: dict) -> str:
+    """What /skip understands for this pick: the upstream file for file sources, the commit otherwise."""
+    return c.get("upstream_file") or (c.get("overlay") or "").rsplit("/", 1)[-1] or c["sha"][:12]
+
+
+def body(res: dict, g: dict, log_url: str | None) -> str:
+    """The pull request of one group: why and what first, then the patches, the review and how to answer."""
+    picks = _picks(res, g)
+
     def link(c: dict) -> str:  # patch-dir sources have local shas, link the file upstream instead
         if c.get("url"):
-            return f"[{_esc(c.get('upstream_file') or (c.get('follows') or '').split(':')[0] or res['source'])}]({c['url']})"
+            name = c.get("upstream_file") or ((c.get("follows") or "").split(":") + ["", ""])[1] or res["source"]
+            return f"[{_esc(name)}]({c['url']})"
         return _link(c.get("origin") or res["repo"], c["sha"])
 
-    what = "Patches" if any(c.get("url") for c in res["candidates"]) else "Commits"
-    out = [
-        f"{what} from {repo} `{branch}` that the {fam} {tgt} series does not carry yet and that our boards need. "
-        "Each one was checked against our kernel config and device tree, assessed by the AI for relevance, "
-        "and cherry-picked onto our series as its own commit, so you can drop any of them.",
-        "",
-        "| Patch | Upstream | Subject | Hardware | Kind | Risk | Why |",
-        "|:--|:--|:--|:--|:--|:--|:--|",
-    ]
-    for c in picked:
-        a = c.get("ai") or {}
-        out.append(f"| `{c['patch_file'] or c.get('overlay', '').rsplit('/', 1)[-1]}` | {link(c)} | {_esc(c['subject'])} | {_esc(a.get('hardware', '-'))} | "
-                   f"{a.get('kind', '-')} | {a.get('risk', '-')} | {_esc(c['reason'])} |")
-    reviewed = [c for c in picked if c.get("review")]
-    if reviewed or res.get("review_summary"):
-        notes = [c for c in reviewed if c["review"]["verdict"] != "ok"]
-        out += ["", "**AI review.** " + _esc(res.get("review_summary") or "No summary.")]
-        if notes:
-            out += ["", "| Patch | Verdict | Notes | Test on the board |", "|:--|:--|:--|:--|"]
-            out += [f"| `{c['patch_file']}` | {c['review']['verdict']} | {_esc(' '.join(c['review']['notes']))} | "
-                    f"{_esc(c['review']['test'])} |" for c in notes]
-        tests = [c for c in reviewed if c["review"]["verdict"] == "ok"]
-        if tests:
-            out += _section(f"Board tests for the other {_n(len(tests), 'patch', 'patches')}", "Suggested by the review, one per patch.",
-                            ["Patch", "Test"], [f"| `{c['patch_file']}` | {_esc(c['review']['test'])} |" for c in tests])
-    if conflicts:
-        out += _section(f"{_n(len(conflicts), 'commit we need did', 'commits we need did')} not apply cleanly",
-                        "They conflict with our series, do not build on our base, or wait for one of these. "
-                        "Our base is older than the vendor branch, so many come back after the base bump.",
-                        ["Upstream", "Subject", "Files", "Why"],
-                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(', '.join(c['conflicts'][:4]))} | {_esc(c['reason'])} |"
-                         for c in conflicts])
-    if maybe:
-        out += _section(f"{_n(len(maybe), 'item needs', 'items need')} your call",
-                        f"The AI could not tell from the commit alone. Take them by hand, or skip them in `decisions/{fam}.yaml`.",
-                        ["Upstream", "Subject", "Why"],
-                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in maybe])
-    explained = [c for c in maybe if c.get("compare")]
-    if explained:
-        rows = []
-        for c in explained:
-            name = c.get("upstream_file") or c["subject"]
-            for i in c["compare"]["items"]:
-                ev = "; ".join(i.get("evidence") or []) or "-"
-                rows.append(f"| `{_esc(name)}` | {_esc(i['change'])} | {i['verdict']} | {_esc(i['why'])} | {_esc(ev)} |")
-        out += _section(f"Why {_n(len(explained), 'of our copies differs', 'of our copies differ')} from upstream",
-                        "Each difference traced to the patch, commit or pull request behind it.",
-                        ["File", "Difference", "Verdict", "Why", "Evidence"], rows, limit=60)
-    if pending:
-        out += _section(f"{_n(len(pending), 'commit is', 'commits are')} waiting",
-                        "Not assessed yet (AI quota) or over the per-run limit. The next run picks them up.",
-                        ["Upstream", "Subject", "Why"],
-                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in pending])
-    if skipped:
-        out += _section(f"{_n(len(skipped), 'commit was', 'commits were')} skipped",
-                        "Not built in our kernel, device trees of other boards, or judged not useful for our boards.",
-                        ["Upstream", "Subject", "Why"],
-                        [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in skipped])
-    out += ["", f"To skip a commit for good, list it in `decisions/{fam}.yaml`. Nothing here is merged without review."]
+    out = [_esc(g.get("text") or "No description, see the commits below.")]
+    if g.get("test"):
+        out += ["", f"**Test on the board:** {_esc(g['test'])}"]
+    fixes = sorted({c["fixes"] for c in picks if c.get("fixes")})
+    if fixes:
+        out += ["", f"Fixes our {', '.join(f'`{f}`' for f in fixes)}."]
+    out += ["", "| Patch | Upstream | Subject | Risk |", "|:--|:--|:--|:--|"]
+    for c in picks:
+        name = c["patch_file"] or (c.get("overlay") or "").rsplit("/", 1)[-1]
+        out.append(f"| `{name}` | {link(c)} | {_esc(c['subject'])} | {(c.get('ai') or {}).get('risk', '-')} |")
+    notes = [c for c in picks if c.get("review") and c["review"]["verdict"] != "ok"]
+    if notes:
+        out += ["", "**AI review**", "", "| Patch | Verdict | Notes |", "|:--|:--|:--|"]
+        out += [f"| `{c['patch_file']}` | {c['review']['verdict']} | {_esc(' '.join(c['review']['notes']))} |" for c in notes]
+    elif any(c.get("review") for c in picks):
+        out += ["", "The AI review found nothing to flag."]
+    by = "the AI from the commits, check it against the diff" if g.get("described_by") == "ai" else "the bot from the assessment"
+    out += ["", f"Description written by {by}. Comment `/skip <sha or file> [reason]` to drop one patch for good, "
+            "or close this pull request to skip all of it. Nothing is merged without review."]
     if log_url:
         out += ["", f"Full log: {log_url}"]
+    out += ["", f"<!-- qlp-group {g['id']} refs={','.join(refs(c) for c in picks)} -->"]
     return "\n".join(out) + "\n"
 
 
@@ -128,7 +89,11 @@ def _git(*args: str, env: dict | None = None) -> str:
     return r.stdout.strip()
 
 
-def _on_latest_main(branch: str, push_url: str, files: list[Path]) -> None:
+def _snapshot(files: list[Path]) -> dict[Path, bytes]:
+    return {f: f.read_bytes() for f in files if f.exists()}
+
+
+def _from_main(branch: str, push_url: str, write: dict[Path, bytes]) -> None:
     """Start the bot branch from main as it is now, not from the commit this run checked out.
 
     main may move during a long run. A branch built on the old commit differs from main in files the
@@ -136,12 +101,10 @@ def _on_latest_main(branch: str, push_url: str, files: list[Path]) -> None:
     """
     if os.environ.get("CI") != "true":
         raise RuntimeError("qlp pr resets the checkout to main and only runs in CI")
-    saved = {f: f.read_bytes() for f in files if f.exists()}
-    _git("fetch", "-q", push_url, "+refs/heads/main:refs/remotes/origin/main")
     _git("reset", "-q", "--hard")
-    _git("clean", "-q", "-fd", "--", "families")
+    _git("clean", "-q", "-fd", "--", "families", "decisions")
     _git("switch", "-q", "-C", branch, "refs/remotes/origin/main")
-    for f, data in saved.items():
+    for f, data in write.items():
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(data)
 
@@ -153,7 +116,8 @@ def _gh(*args: str) -> str:
     return r.stdout.strip()
 
 
-MANAGED = {"needs-human", "ai-picked", "deferred", "risk: high", "risk: medium", "risk: low"}
+MANAGED = {"needs-human", "ai-picked", "deferred", "fixes", "risk: high", "risk: medium", "risk: low"}
+CAP = 10   # open pull requests per family and target, the rest waits in the status issue
 
 
 def _origin(res: dict, c: dict) -> str:
@@ -168,111 +132,214 @@ def _origin(res: dict, c: dict) -> str:
     return f"Backport of {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} from {res['branch']}"
 
 
-def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
-    """Rolling PR plus the status issue. A missing result file means the run crashed before writing it."""
+def open_or_update(result_file: str, log_url: str | None, push_url: str) -> list[str]:
+    """Pull requests plus the status issue. A missing result file means the run crashed before writing it."""
     from . import status
 
     path = Path(result_file)
     if not path.exists():
         fam, tgt = os.environ.get("QLP_FAMILY", ""), os.environ.get("QLP_TARGET", "")
         if fam and tgt:
-            status.update({"family": fam, "target": tgt, "crashed": "no result was written, see the log"}, log_url, None)
-        return ""
+            status.update({"family": fam, "target": tgt, "crashed": "no result was written, see the log"}, log_url, [])
+        return []
     res = json.loads(path.read_text())
     if res.get("crashed"):
-        status.update(res, log_url, None)
-        return ""
-    pr = ""
+        status.update(res, log_url, [])
+        return []
+    prs: list[str] = []
     try:
-        pr = _pull_request(res, log_url, push_url)
+        prs = _pull_requests(res, log_url, push_url)
     finally:  # the status issue is written even when the PR step fails
-        status.update(res, log_url, pr or None)
-    return pr
+        status.update(res, log_url, prs)
+    return prs
 
 
-def _pull_request(res: dict, log_url: str | None, push_url: str) -> str:
-    fam, tgt = res["family"], res["target"]
+def groups_of(res: dict) -> list[dict]:
+    """The groups of the run, fixes first. Results without groups (vendor mode, old runs) make one."""
     picked = [c for c in res["candidates"] if c["status"] == "picked"]
-    branch = f"bot/{fam}-{tgt}"
-    archive = target_dir(fam, tgt) / "archive"
-    existing = _gh("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number")
+    have = res.get("groups") or ([{"id": "series", "key": "all", "shas": [c["sha"] for c in picked],
+                                   "title": f"backport {_n(len(picked), 'patch', 'patches')} from {res['source']} {res['branch']}",
+                                   "text": "", "test": "", "risk": "", "described_by": "rules"}] if picked else [])
+    by = {c["sha"]: c for c in picked}
+    groups = [{**g, "shas": [s for s in g["shas"] if s in by]} for g in have]
+    groups = [g for g in groups if g["shas"]]
+    return sorted(groups, key=lambda g: not any(by[s].get("fixes") for s in g["shas"]))
 
-    if not picked:
-        if existing:  # upstream dropped the commits or they all landed: an old proposal would only mislead
-            _gh("pr", "close", existing, "--delete-branch", "--comment",
-                "Nothing is left to propose for this series, the status issue lists what needs a look.")
-            log.ok(f"closed #{existing}, nothing left to propose")
-        else:
-            log.ok("nothing new to propose")
-        return ""
+
+def _open(fam: str, tgt: str) -> dict[str, dict]:
+    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,labels") or "[]")
+    mine = f"bot/{fam}-{tgt}"
+    return {r["headRefName"]: r for r in rows if r["headRefName"] == mine or r["headRefName"].startswith(mine + "/")}
+
+
+_LABELS: set[str] = set()
+
+
+def _ensure(names: list[str]) -> None:
+    """Create the labels a pull request needs when the repository does not have them yet."""
+    if not _LABELS:
+        _LABELS.update(_gh("label", "list", "--limit", "300", "--json", "name", "--jq", ".[].name").splitlines() or [""])
+    known = definitions()
+    for n in names:
+        if n not in _LABELS:
+            _gh("label", "create", n, "--color", known[n][0], "--description", known[n][1], "--force")
+            _LABELS.add(n)
+
+
+def _close(num: int | str, comment: str) -> None:
+    _ensure(["superseded"])
+    _gh("pr", "edit", str(num), "--add-label", "superseded")
+    _gh("pr", "close", str(num), "--delete-branch", "--comment", comment)
+
+
+def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
+    fam, tgt = res["family"], res["target"]
+    prefix = f"bot/{fam}-{tgt}/"
+    archive = target_dir(fam, tgt) / "archive"
+    groups = groups_of(res)
+    picked = {c["sha"]: c for c in res["candidates"] if c["status"] == "picked"}
+    files = {s: (REPO_ROOT / c["overlay"] if c.get("overlay") else archive / c["patch_file"]) for s, c in picked.items()}
     extra = [REPO_ROOT / f for f in res.get("extra_files", [])]
-    files = [REPO_ROOT / c["overlay"] if c.get("overlay") else archive / c["patch_file"] for c in picked]
-    _on_latest_main(branch, push_url, files + extra)
+    saved = _snapshot([*files.values(), *extra])
+    _git("fetch", "-q", push_url, "+refs/heads/main:refs/remotes/origin/main")
+    open_now = _open(fam, tgt)
+
+    old = open_now.pop(f"bot/{fam}-{tgt}", None)
+    if old:  # the single rolling pull request of earlier runs
+        _close(old["number"], "Split into one pull request per series or topic, see the new ones.")
+        log.ok(f"closed #{old['number']}, replaced by one pull request per topic")
+
+    urls: list[str] = []
+    wanted = {prefix + g["id"] for g in groups}
+    slots = CAP - sum(1 for b in open_now if b in wanted)
+    res["waiting"] = []
+    for g in groups:
+        branch = prefix + g["id"]
+        if branch not in open_now and slots <= 0:
+            res["waiting"].append(g["title"])
+            continue
+        mine = {files[s]: saved[files[s]] for s in g["shas"] if files[s] in saved}
+        if g["key"] == "sync":  # the followed versions go with the files they describe
+            mine.update({f: saved[f] for f in extra if f in saved and f.name == "sources.lock.yaml"})
+        url = _one(res, g, branch, mine, open_now.get(branch), log_url, push_url)
+        if url:
+            urls.append(url)
+            slots -= branch not in open_now
+    for branch, pr in open_now.items():
+        if branch in wanted or branch == prefix + "housekeeping":
+            continue
+        _close(pr["number"], "Nothing is left to propose here: it landed on main, upstream dropped it, or it moved to "
+               "another pull request. The status issue lists what needs a look.")
+        log.ok(f"closed #{pr['number']}, {branch.removeprefix(prefix)} is no longer proposed")
+    house = {f: saved[f] for f in extra if f in saved and f.name != "sources.lock.yaml"}
+    url = _housekeeping(res, prefix + "housekeeping", house, open_now.get(prefix + "housekeeping"), push_url)
+    if url:
+        urls.append(url)
+    if not urls:
+        log.ok("nothing new to propose")
+    return urls
+
+
+def _push(branch: str, push_url: str, existing: dict | None) -> bool:
+    """Push when what the branch adds to main changed. A branch that is only behind main is left alone,
+    so a merge elsewhere does not restart the checks of every open pull request."""
+    remote = f"refs/remotes/origin/{branch}"
+    subprocess.run(["git", "fetch", "-q", push_url, f"+refs/heads/{branch}:{remote}"], cwd=REPO_ROOT, capture_output=True)
+    theirs = subprocess.run(["git", "diff", f"refs/remotes/origin/main...{remote}"], cwd=REPO_ROOT, capture_output=True, text=True)
+    ours = _git("diff", "refs/remotes/origin/main", "HEAD")
+    if existing and theirs.returncode == 0 and theirs.stdout.strip() == ours:
+        return False
+    log.info(f"pushing {branch} on main {_git('rev-parse', '--short', 'refs/remotes/origin/main')}")
+    _git("push", "-q", "--force", push_url, f"HEAD:refs/heads/{branch}")
+    return True
+
+
+def _publish(branch: str, title: str, text: str, labels: list[str], existing: dict | None, changed: bool) -> str:
+    fam_tgt = branch.split("/")[1]
+    body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam_tgt}-{branch.rsplit('/', 1)[-1]}.md"
+    body_file.write_text(text)
+    for i in prose.lint(text):
+        log.warn(f"PR body {branch}: {i}")
+    _ensure(labels)
+    if existing:  # body and labels follow the run even when the patches did not change
+        num = str(existing["number"])
+        have = {l["name"] for l in existing.get("labels", [])}
+        stale = [l for l in MANAGED & have if l not in labels]
+        _gh("pr", "edit", num, "--title", title, "--body-file", str(body_file),
+            *sum((["--add-label", l] for l in labels), []), *sum((["--remove-label", l] for l in stale), []))
+        log.ok(f"#{num} {'updated' if changed else 'body refreshed'}")
+        return f"#{num} {title}"
+    url = _gh("pr", "create", "--head", branch, "--base", "main", "--title", title, "--body-file", str(body_file),
+              *sum((["--label", l] for l in labels), []))
+    log.ok(f"opened {url}")
+    return f"#{url.rstrip('/').rsplit('/', 1)[-1]} {title}"
+
+
+def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: dict | None, log_url: str | None,
+         push_url: str) -> str:
+    fam, tgt = res["family"], res["target"]
+    picks = _picks(res, g)
+    _from_main(branch, push_url, write)
+    archive = target_dir(fam, tgt) / "archive"
     commits = 0
-    for c, f in zip(picked, files):
+    for c in picks:
+        f = REPO_ROOT / c["overlay"] if c.get("overlay") else archive / c["patch_file"]
         _git("add", str(f.relative_to(REPO_ROOT)))
-        if _staged():  # already on main when the previous PR merged during this run
+        if _staged():  # already on main when an earlier pull request merged during this run
             _git("commit", "-q", "-m", c["subject"], "-m", f"{_origin(res, c)} into the {fam} {tgt} series.", "--trailer", SOB)
             commits += 1
-    for f in extra:
-        rel = str(f.relative_to(REPO_ROOT))
-        _git("add", rel)
-        if _staged():
-            msg = (f"decisions/{fam}: record the /skip and /take comments" if rel.startswith("decisions/")
-                   else f"families/{fam}: record the upstream versions of followed files")
-            _git("commit", "-q", "-m", msg, "--trailer", SOB)
-            commits += 1
+    for f in write:
+        if f.name == "sources.lock.yaml":
+            _git("add", str(f.relative_to(REPO_ROOT)))
+            if _staged():
+                _git("commit", "-q", "-m", f"families/{fam}: record the upstream versions of followed files", "--trailer", SOB)
     if not commits:
-        log.ok("every proposed patch is already on main")
+        log.ok(f"{g['id']}: already on main")
         if existing:
-            _gh("pr", "close", existing, "--delete-branch", "--comment", "Everything here is already on main.")
+            _close(existing["number"], "Everything here is already on main.")
         return ""
+    changed = _push(branch, push_url, existing)
+    states = set()
+    if any(c.get("ai") for c in picks):
+        states.add("ai-picked")
+    if any(c.get("fixes") for c in picks):
+        states.add("fixes")
+    if any(c.get("review", {}).get("verdict") == "concern" for c in picks):
+        states.add("needs-human")
+    risk = g.get("risk") or next((r for r in ("high", "medium", "low") if r in [(c.get("ai") or {}).get("risk") for c in picks]), None)
+    kind = "overlay" if all(c.get("overlay") for c in picks) else "backport"
+    labels = labels_for(kind, fam, tgt, {res["source"]}, states, risk or None)
+    title = f"{fam}/{tgt}: {g['title']}"
+    return _publish(branch, title, body(res, g, log_url), labels, existing, changed)
 
+
+def _housekeeping(res: dict, branch: str, write: dict[Path, bytes], existing: dict | None, push_url: str) -> str:
+    """Decisions from comments and closed pull requests, and the README table, in a pull request of their own."""
+    fam, tgt = res["family"], res["target"]
     from .docs import update_readme
 
+    _from_main(branch, push_url, write)
+    commits = 0
+    for f in write:
+        _git("add", str(f.relative_to(REPO_ROOT)))
+        if _staged():
+            _git("commit", "-q", "-m", f"decisions/{fam}: record the maintainer decisions", "--trailer", SOB)
+            commits += 1
     if update_readme():
         _git("add", "README.md")
         if _staged():
             _git("commit", "-q", "-m", "README: refresh the board table", "--trailer", SOB)
-
-    remote = f"refs/remotes/origin/{branch}"
-    subprocess.run(["git", "fetch", "-q", push_url, f"+refs/heads/{branch}:{remote}"], cwd=REPO_ROOT, capture_output=True)
-    same = subprocess.run(["git", "diff", "--quiet", remote, "HEAD", "--", "families"], cwd=REPO_ROOT).returncode == 0
-
-    text = body(res, log_url)
-    for i in prose.lint(text):
-        log.warn(f"PR body: {i}")
-    if not (same and existing):
-        log.info(f"pushing {branch} on main {_git('rev-parse', '--short', 'refs/remotes/origin/main')}")
-        _git("push", "-q", "--force", push_url, f"HEAD:refs/heads/{branch}")
-    states = set()
-    if any(c["status"] in ("conflict", "maybe") for c in res["candidates"]):
-        states.add("needs-human")
-    if any(c.get("ai") for c in picked):
-        states.add("ai-picked")
-    if any(c["status"] == "pending" for c in res["candidates"]):
-        states.add("deferred")
-    if any(c.get("fixes") for c in picked):
-        states.add("fixes")
-    risks = [(c.get("ai") or {}).get("risk") for c in picked]
-    risk = next((r for r in ("high", "medium", "low") if r in risks), None)
-    labels = labels_for("backport", fam, tgt, {res["source"]}, states, risk)
-    noun = "patch" if any(c.get("url") for c in picked) else "commit"
-    plural = "" if len(picked) == 1 else ("es" if noun == "patch" else "s")
-    title = f"{fam}/{tgt}: backport {len(picked)} {noun}{plural} from {res['source']} {res['branch']}"
-    body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam}-{tgt}.md"
-    body_file.write_text(text)
-    if existing:  # body and labels follow the run even when the patches did not change
-        have = set(_gh("pr", "view", existing, "--json", "labels", "--jq", ".labels[].name").splitlines())
-        stale = [l for l in MANAGED & have if l not in labels]
-        _gh("pr", "edit", existing, "--title", title, "--body-file", str(body_file),
-            *sum((["--add-label", l] for l in labels), []), *sum((["--remove-label", l] for l in stale), []))
-        log.ok(f"#{existing} {'body refreshed' if same else 'updated'}")
-        return existing
-    url = _gh("pr", "create", "--head", branch, "--base", "main", "--title", title, "--body-file", str(body_file),
-              *sum((["--label", l] for l in labels), []))
-    log.ok(f"opened {url}")
-    return url
+            commits += 1
+    if not commits:
+        if existing:
+            _close(existing["number"], "Nothing left to record, main is up to date.")
+        return ""
+    changed = _push(branch, push_url, existing)
+    text = (f"Decisions taken on the {fam} {tgt} pull requests, from `/skip` and `/take` comments and from pull requests "
+            "closed without merging, plus the README board table when it changed. Merge it to keep them, edit the file "
+            "to change one.\n")
+    return _publish(branch, f"{fam}/{tgt}: record maintainer decisions", text,
+                    labels_for("housekeeping", fam, tgt, set()), existing, changed)
 
 
 def _staged() -> bool:

@@ -273,7 +273,7 @@ def cmd_track(a: argparse.Namespace) -> int:
 def cmd_pr(a: argparse.Namespace) -> int:
     from .pr import open_or_update
 
-    with log.group("Open or update the pull request"):
+    with log.group("Open or update the pull requests"):
         open_or_update(a.json, a.log_url or None, a.push_url)
     return 0
 
@@ -368,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--no-build", action="store_true", help="skip the build check of the backports")
     sp.add_argument("--json", metavar="FILE", help="write the full result as JSON")
     sp.set_defaults(fn=cmd_track)
-    sp = sub.add_parser("pr", help="Commit the patches of a track result and open or update the rolling PR.")
+    sp = sub.add_parser("pr", help="Commit the patches of a track result and open or update one pull request per group.")
     sp.add_argument("--json", required=True, metavar="FILE", help="result written by qlp track --json")
     sp.add_argument("--log-url", metavar="URL", help="full log link for the PR body")
     sp.add_argument("--push-url", required=True, metavar="URL", help="authenticated remote to push the bot branch to")

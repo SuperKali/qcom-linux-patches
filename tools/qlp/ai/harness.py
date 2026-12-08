@@ -120,16 +120,16 @@ def _post_check(task: Task, data: dict, out: Outcome) -> None:
         return
     out.status = "ok"
     if task.type == "T4":
-        for line in data["lines"]:
-            issues = prose.lint(line["text"])
-            if issues:
-                out.errors.append(f"summary for {line['sha'][:12]} dropped: {issues[0]}")
-                line["text"] = ""
-    if task.type in ("T4", "T6", "T7"):
+        issues = [i for f in ("title", "text", "test") for i in prose.lint(data[f])]
+        if issues:
+            out.status = "needs_human"
+            out.errors.append(f"description dropped: {issues[0]}")
+        return
+    if task.type in ("T6", "T7"):
         expected = task.meta.get("shas")
         if expected is None:
             return
-        key = "lines" if task.type == "T4" else "items"
+        key = "items"
         data[key], unknown, missing = match_shas(data[key], list(expected))
         if unknown:
             out.notes.append(f"ignored {len(unknown)} item(s) for commits not in the batch")

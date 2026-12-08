@@ -1,0 +1,79 @@
+"""Title and description of each pull request (task T4), with a plain fallback when the AI is not there.
+
+One call per group, cached by the commits it holds, so a group that does not change costs nothing the next night.
+A reply that fails the prose lint is dropped and the fallback is used.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from . import ailog, log
+from .ai import harness
+from .ai.config import AIConfig
+from .ai.tasks import Task
+from .groups import Group, prefix
+
+MAX_MESSAGE = 1500
+MAX_COMMITS = 12
+
+
+def fallback(g: Group, picks: list) -> None:
+    """Without the AI: the subject of a single commit, the common prefix of a set, and the assessment reasons."""
+    first = picks[0]
+    if len(picks) == 1:
+        g.title = first.subject
+    elif g.key == "sync":
+        g.title = f"sync {len(picks)} files with upstream"
+    else:
+        common = prefix(first.subject) if all(prefix(c.subject) == prefix(first.subject) for c in picks) else ""
+        g.title = f"{common}: {len(picks)} patches from one series" if common else f"{len(picks)} related patches"
+    reasons = list(dict.fromkeys(c.reason for c in picks if c.reason))
+    g.text = " ".join(r.rstrip(".") + "." for r in reasons[:3])
+    tests = [c.review.get("test") for c in picks if c.review and c.review.get("test")]
+    g.test = tests[0] if tests else ""
+    risks = [(c.ai or {}).get("risk") for c in picks]
+    g.risk = next((r for r in ("high", "medium", "low") if r in risks), "")
+    g.described_by = "rules"
+
+
+def _commit(c, work: Path) -> dict:
+    msg = subprocess.run(["git", "log", "-1", "--format=%B", c.sha], cwd=work, capture_output=True, text=True).stdout
+    stat = subprocess.run(["git", "show", "--format=", "--stat=100", c.sha], cwd=work, capture_output=True, text=True).stdout
+    return {"subject": c.subject, "message": msg[:MAX_MESSAGE], "stat": stat.strip().splitlines()[-12:],
+            "why_we_take_it": c.reason, "hardware": (c.ai or {}).get("hardware", ""),
+            "review": (c.review or {}).get("notes", []), "fixes_our_patch": c.fixes}
+
+
+def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: Path, cfg: AIConfig, state: Path) -> None:
+    for g in groups:
+        fallback(g, [by_sha[s] for s in g.shas])
+    if not (cfg.summaries and cfg.mode == "ci" and cfg.api_key) or not groups:
+        return
+    ailog.section("Pull request descriptions", f"{cfg.model_for('summary')} · {len(groups)} groups")
+    ailog.call_header()
+    for n, g in enumerate(groups, 1):
+        picks = [by_sha[s] for s in g.shas]
+        commits = [_commit(c, work) if not (c.overlay or c.upstream_file) else
+                   {"subject": c.subject, "why_we_take_it": c.reason, "file": c.upstream_file or Path(c.overlay).name}
+                   for c in picks[:MAX_COMMITS]]
+        task = Task("T4", prompt_version=cfg.prompt_version, id=f"describe-{family}-{g.id}",
+                    fields={"FAMILY": family, "BOARDS": boards, "COMMITS_JSON": json.dumps(commits, indent=1)},
+                    meta={"effort": cfg.effort_for("summary"), "max_tokens": cfg.max_output_tokens.get("summary", 6000)})
+        try:
+            res = harness.run(task, cfg, state)
+        except Exception as e:  # a description is never a reason to stop the run
+            log.warn(f"could not describe {g.id}: {log.redact(str(e))[:200]}")
+            continue
+        ailog.call("describe", f"d{n}", len(picks), res, "")
+        if res.status == "deferred":
+            log.info("AI deferred, the other pull requests keep the plain description")
+            break
+        if res.status != "ok" or not res.data:
+            continue
+        d = res.data
+        g.title = picks[0].subject if len(picks) == 1 else d["title"].strip()
+        g.text, g.test, g.risk = d["text"].strip(), d["test"].strip() or g.test, d["risk"]
+        g.described_by = "ai"

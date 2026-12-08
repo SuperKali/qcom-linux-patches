@@ -5,8 +5,6 @@
 # Examples
 #   Anthropic   api: anthropic  base_url: https://api.anthropic.com       auth: x-api-key  model: claude-sonnet-5-5
 #   Z.ai GLM    api: anthropic  base_url: https://api.z.ai/api/anthropic  auth: bearer     model: glm-5.4       # default, for conflict resolution, review and build diagnosis
-models:              # per-task override; glm-5.3-flash reasoned 2-4x longer than glm-5.4 on the assessment
-  summary: glm-5.3-flash
 #   OpenAI      api: openai     base_url: https://api.openai.com/v1       model: <model>   max_tokens_field: max_completion_tokens
 #   Any other   api: openai     base_url: <root including /v1>            model: <model>
 
@@ -15,8 +13,6 @@ api: anthropic
 base_url: https://api.z.ai/api/anthropic
 auth: bearer
 model: glm-5.4       # default, for conflict resolution, review and build diagnosis
-models:              # per-task override; glm-5.3-flash reasoned 2-4x longer than glm-5.4 on the assessment
-  summary: glm-5.3-flash
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
@@ -37,7 +33,7 @@ max_output_tokens:  # includes the reasoning tokens
   triage: 16000
   review: 16000
   resolve: 16000
-  summary: 1500
+  summary: 6000
   diagnose: 8000
   compare: 16000
 
@@ -54,7 +50,7 @@ effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores rea
 triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, one commit per call
 review_escalate: max          # verdicts in review_recheck are asked again at this effort, one patch per call
 review_recheck: [block]       # a concern names what to check in code the AI cannot see, more reasoning does not change it
-summaries: false     # the deterministic PR table is usually enough
+summaries: true      # T4 writes the title and description of each pull request, cached by content
 triage: true
 compare_max_calls: 20   # explanations of differing copies per run, they run after the picks
 compare_tool_turns: 4   # lookup turns per explanation
