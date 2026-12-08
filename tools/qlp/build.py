@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -22,19 +23,54 @@ def available() -> bool:
     return shutil.which(f"{CROSS}gcc") is not None
 
 
+# Variables make may see from our environment. Kernel trees hold third-party code, so tokens and keys never pass.
+SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR")
+SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSW|CREDENTIAL", re.I)
+
+
+def build_user() -> str | None:
+    """Unprivileged user that runs make, set in CI where the runner user has passwordless sudo."""
+    return os.environ.get("QLP_BUILD_USER") or None
+
+
+def clean_env(extra: dict | None = None) -> dict:
+    """Environment for make: the allowlist, CCACHE_* and extra, minus anything named like a secret."""
+    env = {k: os.environ[k] for k in SAFE_ENV if k in os.environ}
+    env.update({k: v for k, v in os.environ.items() if k.startswith("CCACHE_")})
+    env.update(extra or {})
+    user = build_user()
+    if user:
+        env.pop("TMPDIR", None)  # ours may not be writable by the build user
+        try:
+            env["HOME"] = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            env["HOME"] = "/nonexistent"
+    return {k: v for k, v in env.items() if not SECRET_NAME.search(k)}
+
+
+def make_cmd(*args: str, env: dict | None = None) -> list[str]:
+    """make with args, run as QLP_BUILD_USER through sudo with only env when that is set."""
+    user = build_user()
+    if not user:
+        return ["make", *args]
+    env = clean_env() if env is None else env
+    return ["sudo", "-n", "-u", user, "-H", "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()), "make", *args]
+
+
 def _env(work: Path) -> dict:
-    env = {**os.environ, "ARCH": "arm64", "CROSS_COMPILE": CROSS, "KBUILD_BUILD_TIMESTAMP": "qlp",
-           "KBUILD_BUILD_USER": "qlp", "KBUILD_BUILD_HOST": "qlp"}
+    extra = {"ARCH": "arm64", "CROSS_COMPILE": CROSS, "KBUILD_BUILD_TIMESTAMP": "qlp", "KBUILD_BUILD_USER": "qlp",
+             "KBUILD_BUILD_HOST": "qlp"}
     if shutil.which("ccache"):
-        env.update({"CCACHE_DIR": str(CACHE / "ccache"), "CCACHE_BASEDIR": str(work), "CCACHE_NOHASHDIR": "1",
-                    "CCACHE_COMPILERCHECK": "content", "CCACHE_MAXSIZE": "1500M"})
-    return env
+        extra.update({"CCACHE_DIR": str(CACHE / "ccache"), "CCACHE_BASEDIR": str(work), "CCACHE_NOHASHDIR": "1",
+                      "CCACHE_COMPILERCHECK": "content", "CCACHE_MAXSIZE": "1500M"})
+    return clean_env(extra)
 
 
 def _make(work: Path, *targets: str, timeout: int = 1800) -> tuple[bool, str, float]:
     start = time.monotonic()
     cc = [f"CC=ccache {CROSS}gcc"] if shutil.which("ccache") else []
-    r = subprocess.run(["make", f"-j{os.cpu_count() or 2}", *cc, *targets], cwd=work, env=_env(work), capture_output=True,
+    env = _env(work)
+    r = subprocess.run(make_cmd(f"-j{os.cpu_count() or 2}", *cc, *targets, env=env), cwd=work, env=env, capture_output=True,
                        text=True, timeout=timeout)
     return r.returncode == 0, r.stdout + r.stderr, time.monotonic() - start
 

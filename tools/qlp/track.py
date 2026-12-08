@@ -206,7 +206,8 @@ def board_dt(family: str, work: Path) -> tuple[set[str], set[str]]:
 def full_config(family: str, target: str, work: Path) -> dict[str, str]:
     """Our kernel.config expanded with olddefconfig, so symbols on by default are visible."""
     (work / ".config").write_text((target_dir(family, target) / "kernel.config").read_text())
-    r = subprocess.run(["make", "-s", "ARCH=arm64", "olddefconfig"], cwd=work, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", "olddefconfig"), cwd=work, env=build.clean_env(),
+                       capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"olddefconfig failed: {r.stderr.strip()[-300:]}")
     return evidence.load_config(work / ".config")

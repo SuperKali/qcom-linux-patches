@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from . import build
 from .layout import FAMILIES_DIR
 
 NODE_OPEN = re.compile(r"^\s*(?:[\w-]+:\s*)*([\w,.@+-]+|/)\s*\{\s*$")
@@ -23,7 +24,8 @@ GENERIC = re.compile(r"^(simple-bus|simple-mfd|syscon|fixed-clock|fixed-factor-c
 
 def build_dtb(work: Path, dtb: str) -> Path | None:
     """Compile one board dtb in a configured kernel tree and return its path."""
-    r = subprocess.run(["make", "-s", "ARCH=arm64", dtb], cwd=work, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", dtb), cwd=work, env=build.clean_env(), capture_output=True,
+                       text=True, timeout=600)
     out = work / "arch/arm64/boot/dts" / dtb
     return out if r.returncode == 0 and out.exists() else None
 
