@@ -32,7 +32,7 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 
 Every file here is a 1:1 copy of what armbian/build ships, so a series moves between the two repos without any conversion. `qlp check` compares the two on every push.
 
-Every night the tracker follows the trees these patches come from: Radxa and Arduino kernel branches, the ROCKNIX patch folder and device trees, and the Radxa overlays. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, reviewed, and applied once more in the order Armbian uses. What survives becomes a pull request here, one per board family and branch, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
+Every night the tracker follows the trees these patches come from: Radxa and Arduino kernel branches, the ROCKNIX patch folder and device trees, and the Radxa overlays. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, reviewed, and applied once more in the order Armbian uses. What survives becomes pull requests here, one per upstream series or topic, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
 
 Each run also looks around the series:
 
@@ -42,6 +42,12 @@ Each run also looks around the series:
 - Patches already in mainline are listed, as they go away with the next major.
 
 Changes made directly in armbian/build come back every night as one `armbian-import` pull request. A 3-way merge against the commit of the last import takes what Armbian changed and keeps what changed here first.
+
+### Pull requests
+
+Each pull request carries one mailing list series, one vendor series (consecutive commits posted together), one mainline fix, or the file syncs of a run. Every one applies on main by itself, so it can be merged or closed without the others: a group that needs another one is merged into it. The title is the kernel subject of the patch, or a cover letter style subject for a set, and the description says why our boards need it, what changes and how to test it on the board. The AI writes it from the commits, and a plain text from the assessment replaces it when the AI is not available or the text fails the style checks.
+
+At most 10 are open per family and branch, fixes first. The others wait in the status issue. A pull request that has nothing left to propose is closed by the bot with the `superseded` label. CodeRabbit reviews each one as a second opinion next to the AI review.
 
 ### Status issues and commands
 
@@ -54,7 +60,7 @@ On a bot pull request, a comment from the owner or a collaborator steers the nex
 | `/skip <sha or file> [reason]` | never propose it again |
 | `/take <sha or file> [reason]` | propose it even if the AI was unsure or said skip |
 
-Both end up in `decisions/<family>.yaml`, carried by the same pull request.
+Closing a bot pull request without merging it skips every patch in it. All of these end up in `decisions/<family>.yaml`, recorded by a `housekeeping` pull request of their own.
 
 ## AI assistance
 
@@ -107,7 +113,7 @@ The key is read from the variable named in `api_key_env` and is never written to
 - The model sees each conflict with about 40 lines of context, not the whole file, and sends back only the replacement for each hunk. If that is not enough it says so and gets one retry with 200 lines.
 - The rules, the conflict format and the schema form a fixed prefix of about 1,500 tokens that providers can cache. The data comes after it.
 - The upstream patch is trimmed to the conflicted files, without diffstat or index lines.
-- Answers are cached by input, so a rolling PR does not ask the same question twice.
+- Answers are cached by input, so a pull request that comes back every night does not ask the same question twice.
 - Each task picks its own model and reasoning effort in `ai.yaml`. Assessment runs at `low`, and only the commits it leaves unclear are asked again at `high`. Review runs at `high` and only `block` verdicts are looked at again at `max`, one per call. A `concern` names code the model could not see, and more reasoning does not change that. Review sends the whole function around each change when the patch is short enough, plus the bodies of the functions it calls that live near the changed files. With `review_tools` on, the review can also grep and read our tree with the batch applied, search the vendor branch and search mainline before it answers. With `web_tools` on it can also search the web and read pages through the Z.ai MCP servers, a few times per run because those calls have their own monthly quota. It never reads kernel.org pages that way. Each lookup is one more call, and `max_tool_turns` caps them per patch. Runs stop asking after `run_hours`, so the nightly job leaves the morning quota alone. Conflict resolution runs at `max`. The output limit counts the reasoning too. Review and the second assessment pass send one commit per call, and the families run side by side, so a reply that runs out of tokens only costs that commit. A review cut at the limit is asked again at `low` and marked as a quick look.
 - `./qlp ai-probe` (or the AI probe workflow) sends one fixed batch with several settings and prints tokens, time and decisions, so a change of provider or model can be measured before it is trusted.
 - Each task type has its own output limit, and runs stop at `max_calls_per_run` and at `max_calls_per_window` calls in the last `window_hours` hours, 5 like the Z.ai quota. When a provider rate-limits, the task waits for the next run.
@@ -140,7 +146,7 @@ families/
     │       ├── archive/      = patch/kernel/archive/<dir>/  (patches, overlay/, dt/)
     │       └── kernel.config = config/kernel/linux-<family>-<branch>.config
     └── u-boot/archive/       = patch/u-boot/<dir>/  (only where U-Boot is patched)
-decisions/<family>.yaml       /skip and /take rules, written from PR comments
+decisions/<family>.yaml       /skip and /take rules, written from PR comments and closed pull requests
 tools/qlp/                    the qlp command line
 tools/qlp/ai/                 prompts, response schemas, checks and provider calls
 ai.yaml                       AI provider, model and limits
