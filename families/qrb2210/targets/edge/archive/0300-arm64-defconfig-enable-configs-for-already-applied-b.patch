@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Loic Poulain <loic.poulain@oss.qualcomm.com>
+Date: Wed, 21 Oct 2026 08:52:30 +0200
+Subject: arm64: defconfig: enable configs for already-applied board features
+
+Several board/driver features already present on this branch had their
+feature commits reapplied during the rebase onto v7.3 but lost their
+defconfig enablement, which did not reapply cleanly:
+
+- CONFIG_SND_SOC_PM4125_SDW, CONFIG_SM_LPASSCC_6115: Monza onboard audio
+- CONFIG_SENSORS_EMC2305: Monza fan controller
+- CONFIG_LEDS_PCA963X: Monza LED controller
+- CONFIG_EFI_ZBOOT: generic EFI decompressor
+- CONFIG_UDMABUF: userspace dma-buf support
+
+Enable them all so the corresponding DT nodes are actually functional.
+
+(cherry picked from commit 9ff6e213635bc780b5e669258b843dfc90f85979)
+Signed-off-by: SuperKali <hello@superkali.me>
+---
+ arch/arm64/configs/defconfig | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/configs/defconfig b/arch/arm64/configs/defconfig
+index 111111111111..222222222222 100644
+--- a/arch/arm64/configs/defconfig
++++ b/arch/arm64/configs/defconfig
+@@ -271,6 +271,7 @@ CONFIG_GOOGLE_FIRMWARE=y
+ CONFIG_GOOGLE_CBMEM=m
+ CONFIG_GOOGLE_COREBOOT_TABLE=m
+ CONFIG_EFI_CAPSULE_LOADER=y
++CONFIG_EFI_ZBOOT=y
+ CONFIG_IMX_SCU=y
+ CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y
+ CONFIG_QCOM_QSEECOM=y
+@@ -770,6 +771,7 @@ CONFIG_SENSORS_RASPBERRYPI_HWMON=m
+ CONFIG_SENSORS_SL28CPLD=m
+ CONFIG_SENSORS_SHT4x=m
+ CONFIG_SENSORS_AMC6821=m
++CONFIG_SENSORS_EMC2305=m
+ CONFIG_SENSORS_INA2XX=m
+ CONFIG_SENSORS_INA3221=m
+ CONFIG_SENSORS_TMP102=m
+@@ -1175,6 +1177,7 @@ CONFIG_SND_SOC_WCD9335=m
+ CONFIG_SND_SOC_WCD934X=m
+ CONFIG_SND_SOC_WCD937X_SDW=m
+ CONFIG_SND_SOC_WCD939X_SDW=m
++CONFIG_SND_SOC_PM4125_SDW=m
+ CONFIG_SND_SOC_WM8524=m
+ CONFIG_SND_SOC_WM8904=m
+ CONFIG_SND_SOC_WM8960=m
+@@ -1323,6 +1326,7 @@ CONFIG_LEDS_CLASS_FLASH=m
+ CONFIG_LEDS_CLASS_MULTICOLOR=m
+ CONFIG_LEDS_LM3692X=m
+ CONFIG_LEDS_PCA9532=m
++CONFIG_LEDS_PCA963X=m
+ CONFIG_LEDS_GPIO=y
+ CONFIG_LEDS_PWM=y
+ CONFIG_LEDS_SYSCON=y
+@@ -1410,6 +1414,7 @@ CONFIG_STM32_DMA3=m
+ CONFIG_DMABUF_HEAPS=y
+ CONFIG_DMABUF_HEAPS_SYSTEM=m
+ CONFIG_DMABUF_HEAPS_CMA=m
++CONFIG_UDMABUF=y
+ CONFIG_VFIO=y
+ CONFIG_VFIO_PCI=y
+ CONFIG_VIRTIO_PCI=y
+-- 
+Armbian
+
