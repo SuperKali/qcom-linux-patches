@@ -148,12 +148,17 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> str:
     if not picked:
         log.ok("nothing new to propose")
         return ""
-    _on_latest_main(branch, push_url, [archive / c["patch_file"] for c in picked])
+    extra = [REPO_ROOT / f for f in res.get("extra_files", [])]
+    _on_latest_main(branch, push_url, [archive / c["patch_file"] for c in picked] + extra)
     for c in picked:
         _git("add", str((archive / c["patch_file"]).relative_to(REPO_ROOT)))
         _git("commit", "-q", "-m", c["subject"], "-m",
              f"Backport of {res['repo'].split('github.com/')[-1].removesuffix('.git')} {c['sha'][:12]} "
              f"from {res['branch']} into the {fam} {tgt} series.", "--trailer", SOB)
+
+    if extra:
+        _git("add", *[str(f.relative_to(REPO_ROOT)) for f in extra])
+        _git("commit", "-q", "-m", f"families/{fam}: record the upstream versions of followed files", "--trailer", SOB)
 
     from .docs import update_readme
 

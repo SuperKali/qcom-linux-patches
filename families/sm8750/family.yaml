@@ -36,6 +36,14 @@ targets:
                 drivers/input/, drivers/leds/, drivers/net/wireless/ath/ath12k/, drivers/clk/qcom/, drivers/soc/qcom/,
                 drivers/pmdomain/qcom/, drivers/phy/qualcomm/, drivers/ufs/host/, drivers/power/]
 
+      - id: rocknix-dts  # ROCKNIX keeps the board device trees as files since 2026-09, merged 3-way with ours
+        kind: file-tree
+        repo: https://github.com/ROCKNIX/distribution.git
+        ref: next
+        path: projects/ROCKNIX/devices/SM8750/linux/dts/qcom
+        target: arch/arm64/boot/dts/qcom
+        include: ['cq8725s-ayn-*']
+
       - id: stable
         kind: base-bump
         tag_pattern: '^v7\.3\.\d+$'

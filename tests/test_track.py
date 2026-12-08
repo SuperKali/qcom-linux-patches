@@ -46,3 +46,15 @@ def test_rocknix_release_is_read_from_the_device_case():
     mk = 'case ${DEVICE} in\n  S922X)\n    PKG_VERSION="7.3.7"\n    ;;\n  AMD64|SM8650|SM8750)\n    PKG_VERSION="7.2"\n    ;;\nesac\n'
     assert rocknix_release(mk, "SM8750") == "7.2" and rocknix_release(mk, "S922X") == "7.3.7" and rocknix_release(mk, "RK3588") is None
     assert _tag("7.2") == "v7.2" and _tag("7.3.7") == "v7.3.7"
+
+
+def test_filetree_merge_brings_upstream_changes_and_keeps_ours():
+    from qlp.filetree import merge
+
+    base = "a\nb\nc\nd\ne\nf\n"
+    ours = "a\nb\nc\nd\ne\nf\nours\n"
+    theirs = "a\nB\nc\nd\ne\nf\n"
+    text, conflicts = merge(ours, base, theirs)
+    assert conflicts == 0 and text == "a\nB\nc\nd\ne\nf\nours\n"
+    _, conflicts = merge("a\nX\nc\nd\ne\nf\n", base, theirs)
+    assert conflicts == 1

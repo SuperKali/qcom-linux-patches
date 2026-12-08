@@ -27,7 +27,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, ordered_patch_files
-from . import patchdir
+from . import filetree, patchdir
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -58,6 +58,7 @@ class Candidate:
     patch_file: str = ""
     url: str = ""            # link to the patch upstream when the sha is local (patch-dir sources)
     upstream_file: str = ""  # file name kept from a patch-dir source
+    follows: str = ""        # "<source>:<file>:<upstream commit>" for a file-tree sync
 
 
 @dataclass
@@ -73,6 +74,7 @@ class TrackResult:
     merges: list[str] = field(default_factory=list)
     review_summary: str = ""
     build_seconds: float = 0.0
+    extra_files: list[str] = field(default_factory=list)  # repo files the PR carries besides the patches
 
     def by(self, status: str) -> list[Candidate]:
         return [c for c in self.candidates if c.status == status]
@@ -241,7 +243,8 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
         if len(applied) >= limit:
             c.status, c.reason = "pending", f"over the {limit} patch limit for one run"
             continue
-        r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", *(["-x"] if mark else []), "-s", c.sha],
+        x = ["-x"] if mark and not c.url and not c.follows else []  # local shas mean nothing to readers
+        r = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", *x, "-s", c.sha],
                            cwd=work, capture_output=True, text=True, env=env)
         if r.returncode != 0:
             status = git("status", "--porcelain", cwd=work)
@@ -398,6 +401,17 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         counts = {s: len(res.by(s)) for s in ("carried", "ignored", "skipped", "assess")}
         log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
 
+    lock_updates: dict[str, dict] = {}
+    for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree"]:
+        with log.group(f"Follow the {ft['id']} files"):
+            changes, records = filetree.follow(ft, family, work, series, {**os.environ, **IDENTITY})
+        lock_updates.setdefault(ft["id"], {}).update(records)
+        for ch in changes:
+            c = Candidate(sha=ch["sha"] or filetree.synthetic_sha(ch["name"]), author=ft["id"], paths=[ch["target"]],
+                          subject=f"arm64: dts: qcom: {Path(ch['name']).stem}: sync with {ft['id']}",
+                          status=ch["status"], reason=ch["reason"], url=ch["url"], follows=f"{ft['id']}:{ch['name']}:{ch['theirs']}")
+            res.candidates.append(c)
+
     cfg = ai_config()
     prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
     ailog.section("AI assessment", f"{cfg.model_for('triage')} · {len(res.by('assess'))} commits the filters could not decide")
@@ -469,13 +483,27 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         queue = [c for c in queue if c.sha not in excluded]
 
     number = _next_number(archive, tconf.get("numbering", {}).get("mine", [700])[0])
+    syncs = _next_number(archive, 10000) if any(c.follows for c, _ in applied) else 0
+    syncs = max(syncs, 9001)  # file syncs are made on top of the whole series, so they sort after every patch
     with log.group(f"Write {len(applied)} patches" + (" (dry run)" if dry_run else "")):
         for c, local in applied:
-            c.patch_file = c.upstream_file or _patch_name(work, number, local)  # patch-dir sources keep their file names
+            if c.upstream_file:  # patch-dir sources keep their file names
+                c.patch_file = c.upstream_file
+            elif c.follows:
+                c.patch_file, syncs = _patch_name(work, syncs, local), syncs + 1
+                src, name, theirs = c.follows.split(":")
+                lock_updates.setdefault(src, {})[name] = theirs
+            else:
+                c.patch_file, number = _patch_name(work, number, local), number + 1
             if not dry_run:
                 (archive / c.patch_file).write_text(export_commit_as_patch(gitpython.Repo(work), local))
             log.ok(c.patch_file)
-            number += 0 if c.upstream_file else 1
+        lock = filetree.load_lock(family)
+        merged_lock = {k: {**lock.get(k, {}), **v} for k, v in lock_updates.items() if v}
+        if merged_lock and any(lock.get(k) != {**lock.get(k, {}), **v} for k, v in merged_lock.items()) and not dry_run:
+            path = filetree.save_lock(family, {**lock, **merged_lock})
+            res.extra_files.append(str(path.relative_to(REPO_ROOT)))
+            log.ok(f"{path.name} updated")
     return res
 
 
