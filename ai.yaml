@@ -39,6 +39,7 @@ max_output_tokens:  # includes the reasoning tokens
   resolve: 16000
   summary: 1500
   diagnose: 8000
+  compare: 16000
 
 prompt_cache: true
 thinking: default     # GLM-5.4 and GLM-5.3-Flash refuse thinking disabled, keep the model default
@@ -48,6 +49,7 @@ effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (
   resolve: max
   diagnose: high
   summary: low
+  compare: high     # why our copy of a followed file differs, with lookups
 effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
 triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, one commit per call
 review_escalate: max          # verdicts in review_recheck are asked again at this effort, one patch per call

@@ -524,3 +524,15 @@ def test_rate_limits_wait_and_retry_but_quota_defers(monkeypatch):
         assert False
     except providers.Deferred as e:
         assert "1308" in str(e) and len(waits) == 2
+
+
+def test_compare_task_renders_and_parses(tmp_path):
+    from qlp.ai.tasks import Task, parse_reply, render
+
+    t = Task("T8", "c", prompt_version="v2", fields={"FAMILY": "sm8750", "FILE_JSON": json.dumps({"name": "x.dtsi", "diff": "-a\n+b"})})
+    prompt = render(t)
+    assert "why our copy of a file differs" in prompt.system and "x.dtsi" in prompt.user
+    reply = json.dumps({"summary": "s", "items": [{"change": "fan levels", "verdict": "keep-ours", "why": "quieter fan",
+                                                   "evidence": ["armbian/build#11254 ayn-odin3: quiet the cooling fan"]}]})
+    data, errors = parse_reply(t, reply)
+    assert not errors and data["items"][0]["verdict"] == "keep-ours"

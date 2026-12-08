@@ -27,7 +27,7 @@ from .ai.config import load_config as ai_config
 from .assess import assess
 from .review import review
 from .apply import apply_series, ordered_patch_files
-from . import filetree, patchdir
+from . import compare, filetree, patchdir
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .layout import REPO_ROOT, load_family, target_dir
 
@@ -59,6 +59,7 @@ class Candidate:
     url: str = ""            # link to the patch upstream when the sha is local (patch-dir sources)
     upstream_file: str = ""  # file name kept from a patch-dir source
     follows: str = ""        # "<source>:<file>:<upstream commit>" for a file-tree sync
+    compare: dict = field(default_factory=dict)  # why our copy differs from upstream (T8)
 
 
 @dataclass
@@ -296,9 +297,15 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
              f"[dim]{len(res.by('pending'))} pending[/]"],
             ["review", str(r.calls), ailog.tokens(r.output), ailog.duration(r.seconds),
              f"[green]{verdict['ok']} ok[/]  [yellow]{verdict['concern']} concern[/]  [red]{verdict['block']} block[/]"]]
-    if a.wasted or r.wasted:
-        rows.append(["[dim]wasted[/]", "", f"[yellow]{ailog.tokens(a.wasted + r.wasted)}[/]", "",
-                     f"[dim]{a.cut + r.cut} replies cut at the limit or rejected[/]"])
+    k = ailog.totals("compare")
+    if k.calls:
+        why = [i["verdict"] for c in res.candidates for i in (c.compare or {}).get("items", [])]
+        rows.append(["differences", str(k.calls), ailog.tokens(k.output), ailog.duration(k.seconds),
+                     f"[green]{why.count('keep-ours')} keep ours[/]  [yellow]{why.count('take-theirs')} take theirs[/]  "
+                     f"[cyan]{why.count('merge-both')} merge[/]  [red]{why.count('unsure')} unsure[/]"])
+    if a.wasted or r.wasted or k.wasted:
+        rows.append(["[dim]wasted[/]", "", f"[yellow]{ailog.tokens(a.wasted + r.wasted + k.wasted)}[/]", "",
+                     f"[dim]{a.cut + r.cut + k.cut} replies cut at the limit or rejected[/]"])
     ailog.table([("step", {}), ("calls", {"justify": "right"}), ("tokens out", {"justify": "right"}), ("time", {"justify": "right"}),
                  ("result", {})], rows, rounded=True)
     budget = Budget(cfg, state / "usage" / f"{dt.date.today():%Y-%m}.jsonl")
@@ -347,12 +354,21 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     with log.group(f"Build our series on {lock['KERNELBRANCH']}"):
         base_sha = fetch_base(lock.get("KERNELSOURCE"), lock["KERNELBRANCH"])
         work = worktree(f"track-{family}-{target}", base_sha)
-        applied = apply_series(family, target, work)
+        env_id = {**os.environ, **IDENTITY}
+
+        def commit_each(name: str, patch) -> None:  # one commit per patch file, so blame can name the patch behind a line
+            paths = sorted(set(getattr(patch, "all_file_names_touched", []) + getattr(patch, "renamed_file_names_source", [])))
+            if paths:
+                subprocess.run(["git", "add", "-A", "--", *paths], cwd=work, capture_output=True)
+            subprocess.run(["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", f"patch: {name}"], cwd=work,
+                           capture_output=True, env=env_id)
+
+        applied = apply_series(family, target, work, after_each=commit_each)
         if applied.failed:
             raise RuntimeError(f"our series does not apply: {', '.join(applied.failed)}")
         git("add", "-A", cwd=work)
-        subprocess.run(["git", "commit", "-q", "--no-verify", "-m", f"{family}/{target} series"], cwd=work, check=True,
-                       env={**os.environ, **IDENTITY})
+        subprocess.run(["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", f"{family}/{target} series"], cwd=work,
+                       check=True, env={**os.environ, **IDENTITY})
         series = git("rev-parse", "HEAD", cwd=work)
         log.ok(f"{applied.applied} patches applied on {base_sha[:12]}, series commit {series[:12]}")
         ours = our_series(family, target)
@@ -413,6 +429,30 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             res.candidates.append(c)
 
     cfg = ai_config()
+    differing = [c for c in res.candidates if c.status == "maybe" and c.url]
+    if differing and cfg.mode == "ci" and cfg.api_key:
+        ailog.section("Why our copies differ", f"{cfg.model_for('compare')} · {len(differing)} files")
+        ailog.call_header()
+        ctx = {"work": work, "vendor_range": f"{vbase}..{vtip}", "series": series,
+               "armbian_dir": f"patch/kernel/{lock['KERNELPATCHDIR']}"}
+        for i, c in enumerate(differing, 1):
+            if c.follows:  # a followed file: our tree after the series against the upstream file
+                src, name, theirs_commit = c.follows.split(":")
+                target = c.paths[0]
+                ours_text = subprocess.run(["git", "show", f"{series}:{target}"], cwd=work, capture_output=True, text=True).stdout
+                theirs_text = filetree.content_at(next(s["repo"] for s in tconf["sources"] if s["id"] == src), theirs_commit,
+                                                  c.url.split(f"/blob/{theirs_commit}/", 1)[-1]) or ""
+                diff, ours_from = compare.file_diff(ours_text, theirs_text), compare.patches_touching(work, series, target)
+            else:  # a patch-dir file ROCKNIX changed: our patch against theirs
+                ours_text = (archive_dir / c.upstream_file).read_text(errors="replace")
+                theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=%B%n---%n", c.sha],
+                                             capture_output=True, text=True).stdout
+                name, diff, ours_from = c.upstream_file, compare.file_diff(ours_text, theirs_text), [c.upstream_file]
+            data = compare.explain(f"c{i}", name, diff, ours_from, c.url, family, ctx, cfg, REPO_ROOT / ".cache" / "ai")
+            if data:
+                c.compare = data
+        ailog.flush_raw("Why our copies differ")
+
     prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
     ailog.section("AI assessment", f"{cfg.model_for('triage')} · {len(res.by('assess'))} commits the filters could not decide")
     titles = ", ".join(b.get("title", b["dtb"]) for b in fam.get("boards", []))
@@ -498,10 +538,10 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             if not dry_run:
                 (archive / c.patch_file).write_text(export_commit_as_patch(gitpython.Repo(work), local))
             log.ok(c.patch_file)
-        lock = filetree.load_lock(family)
-        merged_lock = {k: {**lock.get(k, {}), **v} for k, v in lock_updates.items() if v}
-        if merged_lock and any(lock.get(k) != {**lock.get(k, {}), **v} for k, v in merged_lock.items()) and not dry_run:
-            path = filetree.save_lock(family, {**lock, **merged_lock})
+        flock = filetree.load_lock(family)
+        merged_lock = {k: {**flock.get(k, {}), **v} for k, v in lock_updates.items() if v}
+        if merged_lock and any(flock.get(k) != v for k, v in merged_lock.items()) and not dry_run:
+            path = filetree.save_lock(family, {**flock, **merged_lock})
             res.extra_files.append(str(path.relative_to(REPO_ROOT)))
             log.ok(f"{path.name} updated")
     return res

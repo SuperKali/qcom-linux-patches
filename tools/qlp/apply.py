@@ -43,7 +43,8 @@ def ordered_patch_files(archive: Path) -> list[patching_utils.PatchFileInDir]:
     return series + normal
 
 
-def apply_series(family: str, target: str, work: Path, archive: Path | None = None) -> ApplyResult:
+def apply_series(family: str, target: str, work: Path, archive: Path | None = None, after_each=None) -> ApplyResult:
+    """after_each(name, patch): called after every patch, the tracker commits each one so blame names the patch."""
     archive = archive or target_dir(family, target) / "archive"
     res = ApplyResult()
     options = {"allow_recreate_existing_files": False, "set_patch_date": False}
@@ -60,4 +61,6 @@ def apply_series(family: str, target: str, work: Path, archive: Path | None = No
                     patch.problems.append("invalid_diff")
             if patch.problems:
                 res.problems[name] = sorted(set(patch.problems))
+            if after_each:
+                after_each(name, patch)
     return res

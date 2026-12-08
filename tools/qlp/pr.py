@@ -82,6 +82,17 @@ def body(res: dict, log_url: str | None) -> str:
                         f"The AI could not tell from the commit alone. Take them by hand, or skip them in `decisions/{fam}.yaml`.",
                         ["Upstream", "Subject", "Why"],
                         [f"| {link(c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in maybe])
+    explained = [c for c in maybe if c.get("compare")]
+    if explained:
+        rows = []
+        for c in explained:
+            name = c.get("upstream_file") or c["subject"]
+            for i in c["compare"]["items"]:
+                ev = "; ".join(i.get("evidence") or []) or "-"
+                rows.append(f"| `{_esc(name)}` | {_esc(i['change'])} | {i['verdict']} | {_esc(i['why'])} | {_esc(ev)} |")
+        out += _section(f"Why {len(explained)} of our copies differ from upstream",
+                        "Each difference traced to the patch, commit or pull request behind it.",
+                        ["File", "Difference", "Verdict", "Why", "Evidence"], rows, limit=60)
     if pending:
         out += _section(f"{len(pending)} commits are waiting",
                         "Not assessed yet (AI quota) or over the per-run limit. The next run picks them up.",

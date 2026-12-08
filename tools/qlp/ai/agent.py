@@ -39,6 +39,15 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "name": {"type": "string"}, "path": {"type": "string", "description": "optional directory to narrow the search"}},
          "required": ["name"]}},
+    {"name": "our_patch", "description": "Which of our patch files added the given lines of a file in our tree. "
+                                         "Answers with the patch file name for each line range.",
+     "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"},
+                                                       "lines": {"type": "integer", "description": "how many lines, at most 80"}},
+                      "required": ["path", "start"]}},
+    {"name": "armbian_history", "description": "Commits and pull requests in armbian/build that added or changed one of "
+                                               "our patch files, with their messages and PR descriptions: why the patch exists.",
+     "input_schema": {"type": "object", "properties": {"patch": {"type": "string", "description": "patch file name"}},
+                      "required": ["patch"]}},
     {"name": "vendor_commits", "description": "Search the messages of the vendor branch commits we track (taken or not), "
                                               "for example a follow-up with 'Fixes: <sha>' or a companion patch.",
      "input_schema": {"type": "object", "properties": {"pattern": {"type": "string", "description": "extended regex on the message"}},
@@ -97,8 +106,11 @@ def web_tools(cfg: AIConfig) -> dict[str, tuple[mcp.Server, dict]]:
 class Toolbox:
     """Read-only access to one git work tree, plus the web tools when the config turns them on."""
 
-    def __init__(self, work: Path, vendor_range: str = "", web: dict | None = None, web_limit: int = 0):
+    def __init__(self, work: Path, vendor_range: str = "", web: dict | None = None, web_limit: int = 0,
+                 series: str = "", armbian_dir: str = ""):
         self.work = work.resolve()
+        self.series = series            # commit with our whole series, one commit per patch below it
+        self.armbian_dir = armbian_dir  # patch folder in armbian/build, for example patch/kernel/archive/sm8750-7.3
         self.vendor_range = vendor_range  # base..tip of the vendor branch, empty when unknown
         self.web = web or {}
         self.web_limit = web_limit       # web calls allowed for the whole run, shared by every toolbox
@@ -144,7 +156,7 @@ class Toolbox:
             self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:120])
             return out
         try:
-            out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("pattern", "path", "start", "lines", "name", "query", "sha")})
+            out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("pattern", "path", "start", "lines", "name", "query", "sha", "patch")})
         except (TypeError, AttributeError):
             out = f"unknown tool or bad arguments: {name} {args}"
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
@@ -194,6 +206,64 @@ class Toolbox:
             out.append(f"// {file}:{num}\n" + "\n".join(body[:end + 1]))
         return "\n\n".join(out) + (f"\n\n({len(hits)} definitions, showing 3)" if len(hits) > 3 else "")
 
+
+    def _our_patch(self, path: str, start: int, lines: int = 20) -> str:
+        if not self.series:
+            return "our series is not available in this call"
+        p = self._path(path)
+        if p is None:
+            return f"no such file in our tree: {path}"
+        start, end = max(1, int(start)), max(1, int(start)) + min(int(lines), 80) - 1
+        r = subprocess.run(["git", "blame", "--porcelain", "-L", f"{start},{end}", self.series, "--",
+                            str(p.relative_to(self.work))], cwd=self.work, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            return f"blame failed: {r.stderr.strip()[:200]}"
+        subjects, rows, line = {}, [], start
+        for l in r.stdout.splitlines():
+            parts = l.split()
+            if len(parts) >= 3 and re.fullmatch(r"[0-9a-f]{40}", parts[0]):
+                current = parts[0]
+            elif l.startswith("summary "):
+                subjects[current] = l[8:]
+            elif l.startswith("\t"):
+                s = subjects.get(current, "")
+                rows.append((line, s.removeprefix("patch: ") if s.startswith("patch: ") else "upstream kernel (not one of our patches)"))
+                line += 1
+        out, prev = [], None
+        for n, who in rows:
+            if who != prev:
+                out.append(f"from line {n}: {who}")
+                prev = who
+        return "\n".join(out) or "no lines"
+
+    def _armbian_history(self, patch: str) -> str:
+        if not self.armbian_dir or not re.fullmatch(r"[\w.+-]+", patch or ""):
+            return "unknown patch folder or bad file name"
+        parent, folder = self.armbian_dir.rsplit("/", 1)
+        family = folder.rsplit("-", 1)[0]  # sm8750-7.3 -> sm8750, older kernels used sm8750-7.2 and so on
+        try:
+            folders = sorted((d["name"] for d in _github(f"repos/armbian/build/contents/{parent}")
+                              if d["type"] == "dir" and d["name"].startswith(f"{family}-")), reverse=True)
+        except OSError:
+            folders = [folder]
+        commits = []
+        for f in folders[:4]:
+            commits += _github("repos/armbian/build/commits", {"path": f"{parent}/{f}/{patch}", "per_page": 4})
+        if not commits:
+            return f"no armbian/build commit touches {patch} in {', '.join(folders[:4])} (it may have been renamed)"
+        out, seen = [], set()
+        for c in commits[:8]:
+            msg = c["commit"]["message"].strip()
+            out.append(f"commit {c['sha'][:12]} {c['commit']['author']['date'][:10]} {c['commit']['author']['name']}\n"
+                       + "\n".join(msg.splitlines()[:8]))
+            for pr in _github(f"repos/armbian/build/commits/{c['sha']}/pulls"):
+                if pr["number"] in seen:
+                    continue
+                seen.add(pr["number"])
+                body = re.sub(r"<!--.*?-->", "", pr.get("body") or "", flags=re.S)
+                body = re.split(r"\n#+ *Summary by CodeRabbit", body)[0].strip()  # bot summaries add nothing
+                out.append(f"PR #{pr['number']} {pr['title']}\n{body[:700]}")
+        return "\n\n".join(out)[:5000]
 
     def _vendor_commits(self, pattern: str) -> str:
         if not self.vendor_range:

@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items", "summary"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["change", "verdict", "why"],
+        "properties": {
+          "change": {"type": "string", "maxLength": 200, "clip": true},
+          "verdict": {"type": "string", "enum": ["keep-ours", "take-theirs", "merge-both", "unsure"]},
+          "why": {"type": "string", "maxLength": 320, "clip": true},
+          "evidence": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 200, "clip": true}}
+        }
+      }
+    },
+    "summary": {"type": "string", "maxLength": 400, "clip": true}
+  }
+}

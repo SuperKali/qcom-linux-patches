@@ -29,6 +29,7 @@ TASKS = {
     "T5": ("t5", "diagnose"),  # compile failure explanation
     "T6": ("t6", "triage"),    # relevance assessment of candidate commits
     "T7": ("t7", "review"),    # review of the backports in a pull request
+    "T8": ("t8", "compare"),   # why our copy of a followed file differs from upstream
 }
 RESOLVE = {"T1", "T2", "T3"}
 
