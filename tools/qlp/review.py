@@ -1,11 +1,14 @@
 """AI review of the backports that applied and built (task T7), cached by patch content.
 
 Two passes: every patch at the review effort, then the verdicts in review_recheck one by one at
-review_escalate. A second look that fails keeps the first verdict.
+review_escalate. A second look that fails keeps the first verdict, and is asked again after a week.
+A quick verdict after a reply cut at the limit is not cached here, so every run tries the full review again
+(the harness keeps the cut reply for a week, so that try costs nothing until then).
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import re
 import json
@@ -16,7 +19,8 @@ from . import ailog, log
 from .ai import harness, pool
 from .ai.agent import Toolbox, web_tools
 from .ai.config import AIConfig
-from .ai.tasks import Task
+from .ai.harness import NEGATIVE_DAYS
+from .ai.tasks import Task, prompt_hash
 
 MIN_TOKENS = 16000    # one patch at high, reasoning included
 SECOND_TOKENS = 24000
@@ -84,10 +88,23 @@ def callees(work: Path, local: str, diff: str) -> str:
     return "\n\n".join(out)
 
 
-def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str) -> Path:
+def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str, profile: str = "") -> Path:
     tools = "tools" if cfg.review_tools else ""
-    key = hashlib.sha256(f"{cfg.model_for('review')}\0{cfg.thinking_for('review')}\0{effort}\0{cfg.prompt_version}\0{tools}\0{subject}\0{diff}".encode()).hexdigest()
+    parts = (cfg.model_for("review"), cfg.thinking_for("review"), effort, cfg.prompt_version, prompt_hash("T7", cfg.prompt_version),
+             tools, profile, subject, diff)
+    key = hashlib.sha256("\0".join(parts).encode()).hexdigest()
     return state / "review" / f"{key}.json"
+
+
+def _load(path: Path) -> dict | None:
+    """A cached verdict, None when missing or when a "no answer" second look is due again."""
+    if not path.exists():
+        return None
+    item = json.loads(path.read_text())
+    due = item.get("retry_after")
+    if due and dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") >= due:
+        return None
+    return item
 
 
 def _flagged(item: dict) -> bool:
@@ -176,6 +193,8 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
             if escalated:
                 r["escalated"] = True
             out[c.sha] = r
+            if r.get("effort"):  # quick verdict after a cut reply, the full review is tried again next run
+                continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(r))
         else:
@@ -198,11 +217,12 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         ctx_src = callees(work, local, diff)
         if ctx_src:
             diff += "\n\n=== called functions as they are in our tree, not changed by this patch ===\n" + ctx_src
-        p1, p2 = _cache(state, cfg, first, c.subject, diff), _cache(state, cfg, second, c.subject, diff)
-        if second != "off" and p2.exists():
-            out[c.sha] = json.loads(p2.read_text())
-        elif p1.exists():
-            out[c.sha] = json.loads(p1.read_text())
+        p1, p2 = _cache(state, cfg, first, c.subject, diff, profile), _cache(state, cfg, second, c.subject, diff, profile)
+        i1, i2 = _load(p1), _load(p2) if second != "off" else None
+        if i2:
+            out[c.sha] = i2
+        elif i1:
+            out[c.sha] = i1
             if _recheck(out[c.sha], cfg):
                 again.append((c, diff, p2))
         else:
@@ -217,7 +237,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         ailog.heading("pass 1", f"{ailog.plural(len(todo), 'patch')}, effort {first}, one per call, {cfg.parallel} at once")
         _run(todo, out, missed, ctx, first, "r", "review:1", MIN_TOKENS, fallback=FALLBACK)
         ailog.flush_raw("AI review pass 1")
-        again += [(c, diff, _cache(state, cfg, second, c.subject, diff)) for c, diff, _ in todo
+        again += [(c, diff, _cache(state, cfg, second, c.subject, diff, profile)) for c, diff, _ in todo
                   if c.sha in out and _recheck(out[c.sha], cfg)]
     if again:
         ailog.heading("pass 2", f"{ailog.plural(len(again), 'patch')} with {' or '.join(cfg.review_recheck)}, effort {second}, one per call, {cfg.parallel} at once")
@@ -225,9 +245,10 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         later = _run(again, out, kept, ctx, second, "m", "review:2", SECOND_TOKENS, escalated=True)
         ailog.flush_raw("AI review pass 2")
         for c, _, p2 in again:
-            if c.sha in kept - later and c.sha in out:  # no answer at this effort: keep the first verdict, do not ask every run
+            if c.sha in kept - later and c.sha in out:  # no answer at this effort: keep the first verdict, ask again in a week
+                due = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=NEGATIVE_DAYS)).isoformat(timespec="seconds")
                 p2.parent.mkdir(parents=True, exist_ok=True)
-                p2.write_text(json.dumps({**out[c.sha], "second_look": "no answer"}))
+                p2.write_text(json.dumps({**out[c.sha], "second_look": "no answer", "retry_after": due}))
         if kept - later:
             log.info(f"{len(kept - later)} second looks gave no answer, their first verdict stays")
     rows = []

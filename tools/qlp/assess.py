@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -10,7 +11,7 @@ from pathlib import Path
 from . import ailog, log
 from .ai import harness, pool
 from .ai.config import AIConfig
-from .ai.tasks import Task
+from .ai.tasks import Task, clean_depends, prompt_hash
 from .gitops import KERNEL_GIT
 
 BATCH = 10
@@ -30,8 +31,17 @@ def excerpt(sha: str) -> tuple[str, str]:
     return "\n".join(body), "\n".join(keep[:MAX_DIFF_LINES]) + (f"\n... {len(keep) - MAX_DIFF_LINES} more lines" if cut else "")
 
 
-def _cache_path(state: Path, cfg: AIConfig, sha: str) -> Path:
-    return state / "assess" / f"{cfg.model_for('triage')}-{cfg.thinking_for('triage')}-{cfg.effort_for('triage')}-{cfg.prompt_version}" / f"{sha}.json"
+def _inputs_hash(cfg: AIConfig, profile: str) -> str:
+    """Prompts, schema and board profile: an answer is reused only when the model saw the same instructions."""
+    return hashlib.sha256(f"{prompt_hash('T6', cfg.prompt_version)}\0{profile}".encode()).hexdigest()[:12]
+
+
+def _folder(cfg: AIConfig, profile: str, model: str = "") -> str:
+    return f"{model or cfg.model_for('triage')}-{cfg.thinking_for('triage')}-{cfg.effort_for('triage')}-{cfg.prompt_version}-{_inputs_hash(cfg, profile)}"
+
+
+def _cache_path(state: Path, cfg: AIConfig, sha: str, profile: str = "") -> Path:
+    return state / "assess" / _folder(cfg, profile) / f"{sha}.json"
 
 
 def _ask(n: str, key: str, batch: list, commits: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path,
@@ -108,7 +118,7 @@ def _run_batches(todo: list, out: dict, family: str, base: str, profile: str, cf
             if effort:
                 item["escalated"] = True
             out[item["sha"]] = item
-            p = _cache_path(state, cfg, item["sha"])
+            p = _cache_path(state, cfg, item["sha"], profile)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(item))
 
@@ -134,7 +144,7 @@ def _run_each(todo: list, out: dict, family: str, base: str, profile: str, cfg: 
             continue  # deferred, asked again next run
         answer = {**r, "escalated": True} if isinstance(r, dict) else {**out[c.sha], "escalated": True, "second_look": "no answer"}
         out[c.sha] = answer
-        p = _cache_path(state, cfg, c.sha)
+        p = _cache_path(state, cfg, c.sha, profile)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(answer))
 
@@ -155,12 +165,13 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
     out: dict[str, dict] = {}
     todo = []
     for c in cands:
-        p = _cache_path(state, cfg, c.sha)
-        # An answer from any model with the same reasoning mode and prompt version is reused.
-        pattern = f"*-{cfg.thinking_for('triage')}-{cfg.effort_for('triage')}-{cfg.prompt_version}/{c.sha}.json"
+        p = _cache_path(state, cfg, c.sha, profile)
+        # An answer from any model with the same reasoning mode, prompts and profile is reused.
+        pattern = f"{_folder(cfg, profile, '*')}/{c.sha}.json"
         hits = [p] if p.exists() else sorted((state / "assess").glob(pattern))
         if hits:
             out[c.sha] = json.loads(hits[0].read_text())
+            out[c.sha]["depends_on"] = clean_depends(out[c.sha].get("depends_on") or [])
         else:
             todo.append(c)
     log.info(f"{len(out)} assessments from cache, {len(todo)} to ask")

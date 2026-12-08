@@ -856,6 +856,55 @@ def test_cache_key_covers_prompts_schema_tools_and_ignores_the_t8_url(monkeypatc
     assert a.cache_key("m") == b.cache_key("m")
 
 
+def test_assess_and_review_caches_follow_the_profile(tmp_path):
+    from qlp import assess as A
+    from qlp import review as R
+
+    cfg = AIConfig(model="m")
+    assert A._cache_path(tmp_path, cfg, "a", "board 1") != A._cache_path(tmp_path, cfg, "a", "board 2")
+    assert R._cache(tmp_path, cfg, "high", "s", "d", "board 1") != R._cache(tmp_path, cfg, "high", "s", "d", "board 2")
+
+
+def test_assess_cleans_depends_on_from_old_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from qlp import assess as A
+
+    cfg = AIConfig(mode="local", model="m")
+    p = A._cache_path(tmp_path, cfg, "a" * 40, "-")
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"sha": "a" * 40, "decision": "take", "confidence": "high", "depends_on": ["", "1234567"]}))
+    out = A.assess([SimpleNamespace(sha="a" * 40, subject="s")], "f", "b", "-", cfg, tmp_path)
+    assert out["a" * 40]["depends_on"] == ["1234567"]
+
+
+def _compare_ctx(tmp_path):
+    return {"work": _git_tree(tmp_path / "w") if (tmp_path / "w").mkdir() is None else None, "vendor_range": "", "series": "", "armbian_dir": ""}
+
+
+def test_compare_has_its_own_budget_and_stops_at_the_first_deferred(tmp_path, monkeypatch):
+    from qlp import compare as C
+    from qlp.ai import agent
+
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    monkeypatch.setattr(agent, "web_tools", lambda cfg: {})
+    monkeypatch.setattr(C, "web_tools", lambda cfg: {})
+    C.reset()
+    cfg = AIConfig(mode="ci", model="m", compare_max_calls=3, compare_tool_turns=1)
+    sent = _scripted(monkeypatch, _tool_use(n=5), _tool_use(), _text("{}"))
+    ctx = _compare_ctx(tmp_path)
+    assert C.explain("c1", "x.dts", "-a\n+b", [], "u", "f", ctx, cfg, tmp_path / "s") is None
+    assert not C.DEFERRED and len(sent) == 3  # 1 lookup turn, the closing turn, one more turn after the bad reply
+    results = sent[1]["messages"][-1]["content"]
+    assert sum("limit reached" in r.get("content", "") for r in results) == 2
+    assert C.explain("c2", "y.dts", "-c\n+d", [], "u", "f", ctx, cfg, tmp_path / "s") is None and C.DEFERRED
+    assert len(sent) == 3
+    C.reset()
+    _scripted(monkeypatch, providers.Deferred("HTTP 429: 1302"))
+    assert C.explain("c3", "z.dts", "-e\n+f", [], "u", "f", ctx, AIConfig(mode="ci", model="m"), tmp_path / "s") is None
+    assert C.DEFERRED
+    C.reset()
+
+
 def test_tool_outputs_are_short(tmp_path):
     from qlp.ai import agent
 
@@ -920,6 +969,45 @@ def test_github_401_warns_once_and_rate_limits_answer_plainly(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", limited)
     box = agent.Toolbox(Path("."))
     assert box.run("mainline_commits", {"query": "x"}) == agent.GITHUB_DOWN
+
+
+def test_review_fallback_verdict_is_not_cached(tmp_path, monkeypatch):
+    def answer(n, batch, effort):
+        if effort == "high":
+            return harness.Outcome("needs_human", truncated=True, errors=["cut"])
+        return _items(batch, lambda c: "ok")
+
+    R, applied, calls = _review_case(monkeypatch, answer)
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
+    R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [("r1", 1, "high"), ("r1l", 1, "low")]
+    calls.clear()
+    R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [("r1", 1, "high"), ("r1l", 1, "low")]  # the full review is tried again
+
+
+def test_review_second_look_without_answer_is_asked_again_after_a_week(tmp_path, monkeypatch):
+    import datetime as dt
+
+    def answer(n, batch, effort):
+        if effort == "high":
+            return _items(batch, lambda c: "block")
+        return harness.Outcome("needs_human", errors=["HTTP 500"])
+
+    R, applied, calls = _review_case(monkeypatch, answer)
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
+    R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls[-1] == ("m1", 1, "max")
+    calls.clear()
+    R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == []
+    for f in (tmp_path / "review").glob("*.json"):
+        item = json.loads(f.read_text())
+        if item.get("retry_after"):
+            item["retry_after"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat(timespec="seconds")
+            f.write_text(json.dumps(item))
+    R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [("m1", 1, "max")]
 
 
 def test_calls_file_has_the_turns(tmp_path, monkeypatch):
