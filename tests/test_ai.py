@@ -335,7 +335,7 @@ def _review_case(monkeypatch, answer):
     applied = [(SimpleNamespace(sha=s * 40, subject=s, ai={}, reason="r"), s) for s in "abc"]
     calls = []
 
-    def fake_ask(n, key, batch, family, base, profile, built, cfg, state, effort, max_tokens, on_cut=""):
+    def fake_ask(n, key, batch, family, base, profile, built, cfg, state, effort, max_tokens, on_cut="", tools=None):
         calls.append((n, len(batch), effort))
         return answer(n, batch, effort)
 
@@ -462,3 +462,31 @@ def test_pool_runs_jobs_in_parallel_and_stops_on_request():
     res = pool.run_all([0, 1, 2, 3, 4, 5], job, 2)
     assert res[0] == 0 and res[1] == pool.STOP
     assert len(seen) < 6  # jobs not started before the stop never run
+
+
+def test_agent_runs_tools_until_the_model_answers(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    from qlp.ai import agent
+
+    sp.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "a.c").write_text("int helper(int v)\n{\n\treturn v;\n}\n")
+    sp.run(["git", "add", "."], cwd=tmp_path, check=True)
+    sent = []
+
+    def fake_post(url, headers, body, timeout):
+        sent.append(body)
+        if len(sent) == 1:
+            return {"stop_reason": "tool_use", "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "content": [{"type": "tool_use", "id": "t1", "name": "definition", "input": {"name": "helper"}}]}
+        return {"stop_reason": "end_turn", "usage": {"input_tokens": 20, "output_tokens": 7},
+                "content": [{"type": "text", "text": '{"ok": true}'}]}
+
+    monkeypatch.setattr(agent, "_post", fake_post)
+    cfg = AIConfig(mode="ci", model="m", api="anthropic")
+    monkeypatch.setenv(cfg.api_key_env, "k")
+    reply = agent.complete(cfg, "sys", "user", tools=agent.Toolbox(tmp_path), max_turns=4, allow=lambda n: None)
+    assert reply.text == '{"ok": true}' and reply.calls == 2 and reply.usage["output"] == 12
+    result = sent[1]["messages"][-1]["content"][0]
+    assert result["type"] == "tool_result" and "return v;" in result["content"]
+    assert reply.tool_log == ["definition helper"]

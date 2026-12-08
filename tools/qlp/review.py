@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import ailog, log
 from .ai import harness, pool
+from .ai.agent import Toolbox
 from .ai.config import AIConfig
 from .ai.tasks import Task
 
@@ -84,7 +85,8 @@ def callees(work: Path, local: str, diff: str) -> str:
 
 
 def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str) -> Path:
-    key = hashlib.sha256(f"{cfg.model_for('review')}\0{cfg.thinking_for('review')}\0{effort}\0{cfg.prompt_version}\0{subject}\0{diff}".encode()).hexdigest()
+    tools = "tools" if cfg.review_tools else ""
+    key = hashlib.sha256(f"{cfg.model_for('review')}\0{cfg.thinking_for('review')}\0{effort}\0{cfg.prompt_version}\0{tools}\0{subject}\0{diff}".encode()).hexdigest()
     return state / "review" / f"{key}.json"
 
 
@@ -96,19 +98,29 @@ def _recheck(item: dict, cfg: AIConfig) -> bool:
     return cfg.review_escalate != "off" and item["verdict"] in cfg.review_recheck
 
 
+TOOLS_ON = ("You can look things up before answering: `definition` gives the body of a function, macro or struct in our tree, "
+            "`grep` and `read` search and open files in our tree with the whole batch applied, `vendor_commits` searches the "
+            "vendor branch messages, `mainline_commits` and `mainline_commit` search mainline Linux. Look up what you would "
+            "otherwise ask the maintainer to check, then answer. A few lookups are usually enough.")
+TOOLS_OFF = "No lookup tools in this call. Judge from the diff and the called functions shown."
+
+
 def _ask(n: str, key: str, batch: list, family: str, base: str, profile: str, built: dict[str, list[str]], cfg: AIConfig,
-         state: Path, effort: str, max_tokens: int, on_cut: str = ""):
+         state: Path, effort: str, max_tokens: int, on_cut: str = "", tools: Toolbox | None = None):
     """batch: (candidate, diff, cache path). Logs one line and returns the outcome."""
     patches = [{"sha": c.sha, "subject": c.subject, "hardware": (c.ai or {}).get("hardware", ""),
                 "reason": c.reason, "built": built.get(c.sha, []), "diff": diff} for c, diff, _ in batch]
     task = Task("T7", prompt_version=cfg.prompt_version, id=f"review-{family}-{batch[0][0].sha[:12]}-{len(batch)}",
                 meta={"shas": [c.sha for c, _, _ in batch], "effort": effort, "max_tokens": max_tokens},
-                fields={"FAMILY": family, "BASE": base, "PROFILE": profile, "PATCHES_JSON": json.dumps(patches, indent=1)})
-    res = harness.run(task, cfg, state)
+                fields={"FAMILY": family, "BASE": base, "PROFILE": profile, "PATCHES_JSON": json.dumps(patches, indent=1),
+                        "TOOLS": TOOLS_ON if tools else TOOLS_OFF})
+    res = harness.run(task, cfg, state, tools=tools)
     note = ""
     if res.status == "ok" and res.data:
         counts = {v: sum(1 for i in res.data["items"] if i["verdict"] == v) for v in STYLE}
         note = "  ".join(f"[{STYLE[v]}]{k} {v}[/]" for v, k in counts.items() if k)
+        if res.tool_log:
+            note += f"  [dim]{ailog.plural(len(res.tool_log), 'lookup')}[/]"
     elif res.truncated and not res.data:
         note = on_cut
     ailog.call(key, n, len(batch), res, note)
@@ -118,10 +130,11 @@ def _ask(n: str, key: str, batch: list, family: str, base: str, profile: str, bu
 def _one(job: tuple, ctx: tuple, effort: str, key: str, max_tokens: int, fallback: str):
     """Review one patch. A reply cut at the limit is asked again at the fallback effort, which answers in a few hundred tokens."""
     name, entry = job
-    family, base, profile, built, cfg, state = ctx
+    family, base, profile, built, cfg, state, work, vrange = ctx
     retry = bool(fallback) and effort != fallback
+    tools = Toolbox(work, vrange) if cfg.review_tools and cfg.api == "anthropic" else None
     res = _ask(name, key, [entry], family, base, profile, built, cfg, state, effort, max_tokens,
-               f"[magenta]again at {fallback}[/]" if retry else "[red]no answer[/]")
+               f"[magenta]again at {fallback}[/]" if retry else "[red]no answer[/]", tools=tools)
     level = effort
     if res.truncated and not res.data and retry:
         level = fallback
@@ -173,7 +186,7 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
 
 
 def review(applied: list, work: Path, family: str, base: str, profile: str, built: dict[str, list[str]], cfg: AIConfig,
-           state: Path) -> tuple[dict[str, dict], str]:
+           state: Path, vendor_range: str = "") -> tuple[dict[str, dict], str]:
     """applied: (candidate, local sha) pairs. Returns sha -> review item, plus the overall summary."""
     first, second = cfg.effort_for("review"), cfg.review_escalate
     out: dict[str, dict] = {}
@@ -196,7 +209,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     if (todo or again) and (cfg.mode != "ci" or not cfg.api_key):
         log.warn(f"AI review unavailable (mode {cfg.mode}), {len(todo)} patches not reviewed", title="review")
         return out, ""
-    ctx = (family, base, profile, built, cfg, state)
+    ctx = (family, base, profile, built, cfg, state, work, vendor_range)
     missed: set[str] = set()
     if todo:
         ailog.heading("pass 1", f"{ailog.plural(len(todo), 'patch')}, effort {first}, one per call, {cfg.parallel} at once")

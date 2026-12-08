@@ -27,6 +27,9 @@ class AIConfig:
     max_calls_per_run: int = 10
     max_calls_per_window: int = 25      # calls in the rolling provider window
     window_hours: int = 5               # Z.ai Coding Plan quota resets every 5 hours
+    run_hours: float = 0                # stop asking after this many hours of a run, 0 for no limit
+    review_tools: bool = False          # the review may grep and read our tree and search upstream
+    max_tool_turns: int = 8             # provider calls one review may spend on lookups
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
     context_lines: int = 20             # lines around each conflict on the first try
     context_lines_retry: int = 80       # one retry when the model answers needs_context

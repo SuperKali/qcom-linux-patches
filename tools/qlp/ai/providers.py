@@ -29,6 +29,8 @@ class Reply:
     duration_s: float = 0.0
     truncated: bool = False
     reasoning: str = ""  # thinking text when the provider returns it, kept for diagnosis only
+    calls: int = 1       # provider calls behind this reply, more than one when the model used tools
+    tool_log: list = field(default_factory=list)
 
 
 def _post(url: str, headers: dict, body: dict, timeout: int) -> dict:

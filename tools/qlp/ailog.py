@@ -108,7 +108,8 @@ def _call(key: str, name: str, items: int, res, note: str) -> None:
     if res.prompt or res.raw:
         start = res.prompt.find("<data-")
         entry = {"step": key, "call": name, "status": result, "usage": res.usage, "seconds": round(res.seconds),
-                 "model": res.model, "sent": res.prompt[start:] if start >= 0 else res.prompt, "reply": res.raw}
+                 "model": res.model, "sent": res.prompt[start:] if start >= 0 else res.prompt, "reply": res.raw,
+                 "lookups": getattr(res, "tool_log", [])}
         if res.truncated and getattr(res, "reasoning", ""):  # the end of a runaway reasoning shows where it got stuck
             entry["reply"] = (res.raw or "") + "\n[reasoning, last 1500 chars]\n" + res.reasoning[-1500:]
         _raw.append(entry)
@@ -126,6 +127,8 @@ def flush_raw(title: str) -> None:
         for e in _raw:
             log.console.print(f"[bold]{e['call']}[/] [dim]{e['status']}, {e['model']}[/]")
             log.console.print(e["sent"], markup=False, highlight=False)
+            if e.get("lookups"):
+                log.console.print("[dim]lookups:[/] " + escape(", ".join(e["lookups"])), highlight=False)
             log.console.print("[dim]reply:[/]")
             log.console.print(e["reply"] or "(empty)", markup=False, highlight=False)
             log.console.print()

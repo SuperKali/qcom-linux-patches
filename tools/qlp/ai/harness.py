@@ -33,10 +33,12 @@ class Outcome:
     notes: list[str] = field(default_factory=list)  # kept even when the call succeeds, e.g. a model fallback
     truncated: bool = False  # the last reply hit the output token limit
     reasoning: str = ""      # last thinking text, for the calls file
+    tool_log: list[str] = field(default_factory=list)  # lookups the model made in our tree and upstream
 
 
 _LOCK = threading.Lock()
 _RUN_CALLS = 0  # calls made by this process, shared by every Budget
+_STARTED = dt.datetime.now(dt.timezone.utc)
 
 
 class Budget:
@@ -59,22 +61,28 @@ class Budget:
             if f.exists():
                 for line in f.read_text().splitlines():
                     m = re.search(r'"at": "([^"]+)"', line)
-                    n += bool(m and m.group(1) >= since)
+                    if m and m.group(1) >= since:
+                        c = re.search(r'"calls": (\d+)', line)
+                        n += int(c.group(1)) if c else 1
         return n
 
-    def allow(self) -> str | None:
-        if self.run_calls >= self.cfg.max_calls_per_run:
+    def allow(self, extra: int = 0) -> str | None:
+        """extra: calls already made by a multi-turn task that are not recorded yet."""
+        if self.cfg.run_hours and dt.datetime.now(dt.timezone.utc) - _STARTED > dt.timedelta(hours=self.cfg.run_hours):
+            return f"run time of {self.cfg.run_hours} hours used, the rest waits so the AI window does not reach the day"
+        if self.run_calls + extra >= self.cfg.max_calls_per_run:
             return f"run budget of {self.cfg.max_calls_per_run} calls used"
-        if self.in_window() >= self.cfg.max_calls_per_window:
+        if self.in_window() + extra >= self.cfg.max_calls_per_window:
             return f"budget of {self.cfg.max_calls_per_window} calls in {self.cfg.window_hours} hours used"
         return None
 
     def record(self, task: Task, reply: providers.Reply) -> None:
         global _RUN_CALLS
+        n = getattr(reply, "calls", 1) or 1
         entry = {"day": dt.date.today().isoformat(), "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "task": task.id, "type": task.type, "model": reply.model,
-                 **reply.usage, "seconds": reply.duration_s}
+                 **reply.usage, "seconds": reply.duration_s, "calls": n}
         with _LOCK:
-            _RUN_CALLS += 1
+            _RUN_CALLS += n
             self.log.parent.mkdir(parents=True, exist_ok=True)
             with self.log.open("a") as f:
                 f.write(json.dumps(entry) + "\n")
@@ -124,7 +132,8 @@ def match_shas(items: list[dict], expected: list[str]) -> tuple[list[dict], list
         by_sha[hits[0]] = item
     return [by_sha[e] for e in expected if e in by_sha], unknown, [e for e in expected if e not in by_sha]
 
-def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> Outcome:
+def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, tools=None) -> Outcome:
+    """tools: an agent.Toolbox to let the model look things up, one provider call per turn."""
     if cfg.mode == "off":
         return Outcome("needs_human", errors=["AI is off (ai.yaml mode: off)"])
     model = cfg.model_for(task.schema_name)
@@ -153,8 +162,13 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
         if stop:
             return Outcome("deferred", errors=[stop], calls=out.calls, usage=out.usage)
         try:
-            reply = call(cfg, prompt.system, prompt.user, max_tokens=task.meta.get("max_tokens") or cfg.max_output_tokens.get(task.schema_name, 4000), model=model,
-                         thinking=thinking, effort=effort)
+            limit = task.meta.get("max_tokens") or cfg.max_output_tokens.get(task.schema_name, 4000)
+            if tools is not None:
+                from . import agent
+                reply = agent.complete(cfg, prompt.system, prompt.user, tools=tools, max_turns=cfg.max_tool_turns,
+                                       allow=budget.allow, max_tokens=limit, model=model, thinking=thinking, effort=effort)
+            else:
+                reply = call(cfg, prompt.system, prompt.user, max_tokens=limit, model=model, thinking=thinking, effort=effort)
         except providers.Deferred as e:
             return Outcome("deferred", errors=[str(e)], calls=out.calls, usage=out.usage)
         except providers.ProviderError as e:
@@ -169,7 +183,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete) -> 
             out.errors.append(str(e))
             break
         budget.record(task, reply)
-        out.calls += 1
+        out.calls += getattr(reply, "calls", 1) or 1
+        out.tool_log = getattr(reply, "tool_log", [])
         out.seconds += reply.duration_s
         out.prompt, out.system_chars, out.raw, out.model = prompt.user, len(prompt.system), reply.text, reply.model
         out.reasoning = getattr(reply, "reasoning", "")

@@ -421,7 +421,8 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             picks_table(queue, applied, res)
             ailog.section("AI review", f"{cfg.model_for('review')} · {len(applied)} backports · effort {cfg.effort_for('review')}, "
                           f"flagged ones again at {cfg.review_escalate}")
-            reviews, rsum = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai")
+            reviews, rsum = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai",
+                                   vendor_range=f"{vbase}..{vtip}")
             res.review_summary = rsum
             for c, _ in applied:
                 rv = reviews.get(c.sha)

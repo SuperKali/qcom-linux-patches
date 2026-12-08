@@ -78,3 +78,24 @@ def run(cfg: AIConfig) -> list[dict]:
         log.info(f"{label}: {row['status']}, {row['output']} output tokens, {row['seconds']} s, {row['items']} items")
         rows.append(row)
     return rows
+
+
+def run_tools(cfg: AIConfig, work) -> dict:
+    """One multi-turn call with the review tools on this repository, to check that the endpoint handles tool use."""
+    from .ai import agent
+
+    box = agent.Toolbox(work)
+    system = ("You answer questions about a source tree. Use the tools to find the code, never guess. "
+              "Reply with one JSON object only: {\"answer\": string, \"where\": \"file:line\"}.")
+    prompt = "What message does Budget.allow return when the run budget of calls is used up, and where is it?"
+    start = time.monotonic()
+    row = {"status": "", "turns": 0, "output": 0, "seconds": 0, "lookups": [], "answer": ""}
+    try:
+        reply = agent.complete(cfg, system, prompt, tools=box, max_turns=6, allow=lambda n: None, max_tokens=8000,
+                               model=cfg.model_for("review"), effort="high")
+        row.update(status="cut at limit" if reply.truncated else "ok", turns=reply.calls, output=reply.usage.get("output", 0),
+                   lookups=reply.tool_log, answer=reply.text.strip()[:300])
+    except providers.ProviderError as e:
+        row["status"] = str(e)[:200]
+    row["seconds"] = round(time.monotonic() - start)
+    return row
