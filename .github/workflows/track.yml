@@ -18,9 +18,12 @@ jobs:
       cancel-in-progress: false
     strategy:
       fail-fast: false
+      max-parallel: 1  # one family at a time, they share the provider quota
       matrix:
         include:
           - { family: qcs6490, target: edge }
+          - { family: sc8280xp, target: edge }
+          - { family: qrb2210, target: edge }
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -53,6 +56,13 @@ jobs:
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: track-${{ matrix.family }}-${{ matrix.target }}-
 
+      - name: Restore the shared AI call log
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/ai/usage
+          key: ai-usage-${{ github.run_id }}
+          restore-keys: ai-usage-
+
       - name: Get a bot token
         id: app
         uses: actions/create-github-app-token@v2
@@ -84,6 +94,14 @@ jobs:
             .cache/ccache
             .cache/ai
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
+
+      - name: Save the shared AI call log  # the 5 hour budget counts the calls of every family
+        if: always()
+        continue-on-error: true  # nothing to save when no AI call was made yet
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/ai/usage
+          key: ai-usage-${{ github.run_id }}-${{ matrix.family }}-${{ matrix.target }}
 
       - name: Upload the full log
         if: always()
