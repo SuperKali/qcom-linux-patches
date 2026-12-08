@@ -68,3 +68,14 @@ def test_defconfig_commits_become_kernel_config_options():
     assert kconfig.edit(text, {"SENSORS_EMC2305": "m", "B": "y"}) == "CONFIG_A=y\nCONFIG_SENSORS_EMC2305=m\nCONFIG_B=y\n"
     c = _c("9", "arm64: defconfig: x", config_file="families/f/targets/edge/kernel.config")
     assert groups.special(c) == "config" and groups.group_id("config", c) == "kernel-config"
+
+
+def test_fallback_title_of_a_single_patch_is_its_subject():
+    from qlp import describe
+
+    g = groups.Group("x", "run:1:", ["1"])
+    describe.fallback(g, [_c("1", "clk: qcom: clk-rcg2: fix mnd", reason="fixes overflow", kconfig={})])
+    assert g.title == "clk: qcom: clk-rcg2: fix mnd" and g.text == "fixes overflow."
+    g2 = groups.Group("y", "run:2:", ["1", "2"])
+    describe.fallback(g2, [_c("1", "media: iris: a", kconfig={}), _c("2", "media: iris: b", kconfig={})])
+    assert g2.title == "media: iris: 2 patches from one series"

@@ -18,6 +18,7 @@ from .groups import Group, prefix
 
 MAX_MESSAGE = 1500
 MAX_COMMITS = 12
+MAX_CALLS = 40   # descriptions are outside the per-run budget, so they get their own cap
 
 
 def fallback(g: Group, picks: list) -> None:
@@ -27,7 +28,7 @@ def fallback(g: Group, picks: list) -> None:
         g.title = first.subject
     elif g.key == "sync":
         g.title = f"sync {len(picks)} files with upstream"
-    if g.key == "config":
+    elif g.key == "config":
         opts = [f"CONFIG_{k}" for c in picks for k in c.kconfig]
         g.title = f"kernel.config: enable {', '.join(opts[:3])}" + (f" and {len(opts) - 3} more" if len(opts) > 3 else "")
     else:
@@ -60,7 +61,11 @@ def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: 
         return
     ailog.section("Pull request descriptions", f"{cfg.model_for('summary')} · {len(groups)} groups")
     ailog.call_header()
+    spent = 0
     for n, g in enumerate(groups, 1):
+        if spent >= MAX_CALLS:
+            log.info(f"{MAX_CALLS} description calls used, the other pull requests keep the plain description")
+            break
         picks = [by_sha[s] for s in g.shas]
         commits = [_commit(c, work) if not (c.overlay or c.upstream_file) else
                    {"subject": c.subject, "why_we_take_it": c.reason, "file": c.upstream_file or Path(c.overlay).name}
@@ -73,6 +78,7 @@ def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: 
         except Exception as e:  # a description is never a reason to stop the run
             log.warn(f"could not describe {g.id}: {log.redact(str(e))[:200]}")
             continue
+        spent += 0 if res.cached else max(res.calls, 1)
         ailog.call("describe", f"d{n}", len(picks), res, "")
         if res.status == "deferred":
             log.info("AI deferred, the other pull requests keep the plain description")
