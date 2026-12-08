@@ -9,6 +9,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from rich.markup import escape
+
 from . import evidence, log
 from .gitops import CACHE
 
@@ -90,7 +92,7 @@ def build(work: Path, targets: list[str]) -> dict[str, str]:
             log.ok(f"built {t} in {took:.0f} s")
         else:
             failed[t] = excerpt(out)
-            log.error(f"{t} does not build:\n{failed[t]}", title="build check")
+            log.error(f"{t} does not build:\n{escape(failed[t])}", title="build check")
     return failed
 
 

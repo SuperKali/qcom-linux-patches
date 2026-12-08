@@ -17,6 +17,7 @@ import time
 import urllib.request
 
 from rich.console import Console
+from rich.text import Text
 
 CI = os.environ.get("GITHUB_ACTIONS") == "true"
 SECRET_ENVS = ["QLP_AI_API_KEY", "QLP_APP_PRIVATE_KEY", "GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN"]
@@ -102,21 +103,36 @@ def annotate(kind: str, title: str, msg: str) -> None:
     _annotate(kind, title, msg)
 
 
+def safe(msg: str) -> Text:
+    """Our messages carry rich markup, but they also embed build output, subjects and AI text that may contain
+    brackets. A message that does not parse as markup is printed as plain text instead of crashing the run."""
+    try:
+        text = Text.from_markup(msg)
+        console.render_str(msg)  # an unknown style only fails at render time
+        return text
+    except Exception:  # rich raises MarkupError, StyleSyntaxError and others
+        return Text(msg)
+
+
+def _line(tag: str, msg: str) -> None:
+    console.print(Text.assemble(Text.from_markup(f"[dim]{_stamp()}[/] {tag}"), safe(msg)), highlight=False)
+
+
 def info(msg: str) -> None:
-    console.print(f"[dim]{_stamp()}[/] {msg}")
+    _line("", msg)
 
 
 def ok(msg: str) -> None:
-    console.print(f"[dim]{_stamp()}[/] [green]ok[/]    {msg}")
+    _line("[green]ok[/]    ", msg)
 
 
 def warn(msg: str, title: str = "qlp", file: str | None = None) -> None:
-    console.print(f"[dim]{_stamp()}[/] [yellow]warn[/]  {msg}")
+    _line("[yellow]warn[/]  ", msg)
     _annotate("warning", title, msg, file)
 
 
 def error(msg: str, title: str = "qlp", file: str | None = None) -> None:
-    console.print(f"[dim]{_stamp()}[/] [bold red]error[/] {msg}")
+    _line("[bold red]error[/] ", msg)
     _annotate("error", title, msg, file)
 
 
@@ -137,9 +153,9 @@ def group(title: str, timing: bool = True):
         if console.file.file:
             console.file.file.write(f"\n\x1b[1;36m== {title}\x1b[0m\n")
     elif CI:
-        console.print(f"[bold cyan]-- {title}[/]")
+        console.print(Text.assemble(("-- ", "bold cyan"), safe(title)), highlight=False)
     else:
-        console.rule(f"[bold cyan]{title}", align="left")
+        console.rule(Text.assemble(safe(title)), align="left")
     try:
         yield
     finally:

@@ -25,3 +25,11 @@ def fresh_ai_counters():
     harness._RUN_CALLS = 0
     ailog.STATS.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def no_retry_waits(monkeypatch):
+    """Provider retries wait minutes in production, not in tests."""
+    from qlp.ai import providers
+
+    monkeypatch.setattr(providers, "RETRY_WAITS", (0, 0, 0, 0, 0))

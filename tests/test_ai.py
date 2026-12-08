@@ -490,3 +490,37 @@ def test_agent_runs_tools_until_the_model_answers(tmp_path, monkeypatch):
     result = sent[1]["messages"][-1]["content"][0]
     assert result["type"] == "tool_result" and "return v;" in result["content"]
     assert reply.tool_log == ["definition helper"]
+
+
+def test_rate_limits_wait_and_retry_but_quota_defers(monkeypatch):
+    import io
+    import urllib.error
+
+    from qlp.ai import providers
+
+    answers = []
+
+    def fake_urlopen(req, timeout):
+        kind = answers.pop(0)
+        if kind == "ok":
+            class R(io.BytesIO):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+            return R(b'{"ok": 1}')
+        msg = b'{"error":{"code":"1302","message":"Rate limit reached for requests"}}' if kind == "rate" else \
+              b'{"error":{"code":"1308","message":"Usage limit reached"}}'
+        raise urllib.error.HTTPError("u", 429, "x", {}, io.BytesIO(msg))
+
+    monkeypatch.setattr(providers.urllib.request, "urlopen", fake_urlopen)
+    waits = []
+    answers[:] = ["rate", "rate", "ok"]
+    assert providers._post("http://u", {}, {}, 5, sleep=waits.append) == {"ok": 1} and len(waits) == 2
+    answers[:] = ["quota"]
+    try:
+        providers._post("http://u", {}, {}, 5, sleep=waits.append)
+        assert False
+    except providers.Deferred as e:
+        assert "1308" in str(e) and len(waits) == 2

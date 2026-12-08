@@ -63,3 +63,14 @@ def test_paste_uploads_redacted(tmp_path, monkeypatch):
     assert log.paste(str(path)) == "https://paste.superkali.me/abc"
     assert seen["url"] == "https://paste.superkali.me/log" and seen["ua"] == "qlp/1.0"
     assert "\x1b[31m" in seen["data"] and SECRET not in seen["data"]
+
+
+def test_messages_with_brackets_never_crash_the_log():
+    with log.console.capture() as cap:
+        log.error("make: *** [/w/Makefile:2230: .] Error 2")
+        log.info("[green]ok[/] markup still works")
+        log.warn("odd [/closing] and [unknown style] text")
+        with log.group("subject with [brackets]"):
+            pass
+    out = cap.get()
+    assert "[/w/Makefile:2230: .]" in out and "markup still works" in out and "[/closing]" in out

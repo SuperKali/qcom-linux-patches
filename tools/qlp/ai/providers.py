@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 import urllib.error
 import urllib.request
@@ -33,19 +34,39 @@ class Reply:
     tool_log: list = field(default_factory=list)
 
 
-def _post(url: str, headers: dict, body: dict, timeout: int) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json", **headers})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")[:300]
-        low = detail.lower()
-        if e.code in DEFER_CODES or "quota" in low or "rate limit" in low:
-            raise Deferred(f"HTTP {e.code}: {detail}") from None
-        raise ProviderError(f"HTTP {e.code}: {detail}") from None
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise Deferred(f"network: {e}") from None
+RETRY_WAITS = (15, 30, 60, 120, 240)  # seconds, about 8 minutes in all before the task waits for the next run
+QUOTA_WORDS = ("quota", "usage limit", "insufficient", "balance", "1308", "1113")
+
+
+def _quota(detail: str) -> bool:
+    """The plan window or balance is used up: waiting minutes does not help."""
+    low = detail.lower()
+    return any(w in low for w in QUOTA_WORDS)
+
+
+def _post(url: str, headers: dict, body: dict, timeout: int, sleep=time.sleep) -> dict:
+    """POST with retries: rate limits (Z.ai 1302), overloads and network errors wait and try again."""
+    data = json.dumps(body).encode()
+    for attempt in range(len(RETRY_WAITS) + 1):
+        req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:300]
+            retry = e.code in DEFER_CODES and not _quota(detail)
+            if not retry or attempt == len(RETRY_WAITS):
+                if e.code in DEFER_CODES or _quota(detail) or "rate limit" in detail.lower():
+                    raise Deferred(f"HTTP {e.code}: {detail}") from None
+                raise ProviderError(f"HTTP {e.code}: {detail}") from None
+            after = e.headers.get("retry-after", "") if e.headers else ""
+            wait = int(after) if after.isdigit() else RETRY_WAITS[attempt]
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt == len(RETRY_WAITS):
+                raise Deferred(f"network: {e}") from None
+            wait = RETRY_WAITS[attempt]
+        sleep(min(wait, 300) + random.uniform(0, wait / 4))
+    raise Deferred("retries exhausted")
 
 
 def _usage(api: str, u: dict) -> dict:
