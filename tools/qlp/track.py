@@ -419,8 +419,16 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     lock_updates: dict[str, dict] = {}
     for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree"]:
-        with log.group(f"Follow the {ft['id']} files"):
-            changes, records = filetree.follow(ft, family, work, series, {**os.environ, **IDENTITY})
+        if not ft.get("target") or not ft.get("ref"):  # overlay folders are copied, not patched into the tree
+            log.info(f"{ft['id']}: overlay tracking is not implemented yet, skipped")
+            continue
+        try:
+            with log.group(f"Follow the {ft['id']} files"):
+                changes, records = filetree.follow(ft, family, work, series, {**os.environ, **IDENTITY})
+        except Exception as e:  # an extra source must never stop the backports
+            log.warn(f"{ft['id']} could not be followed this run: {log.redact(str(e))[:300]}", title=f"{family}/{target}")
+            git("checkout", "-q", "--detach", series, cwd=work)
+            continue
         lock_updates.setdefault(ft["id"], {}).update(records)
         for ch in changes:
             c = Candidate(sha=ch["sha"] or filetree.synthetic_sha(ch["name"]), author=ft["id"], paths=[ch["target"]],
@@ -435,22 +443,27 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         ailog.call_header()
         ctx = {"work": work, "vendor_range": f"{vbase}..{vtip}", "series": series,
                "armbian_dir": f"patch/kernel/{lock['KERNELPATCHDIR']}"}
-        for i, c in enumerate(differing, 1):
+        def inputs(c: Candidate) -> tuple[str, str, list[str]]:
             if c.follows:  # a followed file: our tree after the series against the upstream file
                 src, name, theirs_commit = c.follows.split(":")
-                target = c.paths[0]
-                ours_text = subprocess.run(["git", "show", f"{series}:{target}"], cwd=work, capture_output=True, text=True).stdout
-                theirs_text = filetree.content_at(next(s["repo"] for s in tconf["sources"] if s["id"] == src), theirs_commit,
-                                                  c.url.split(f"/blob/{theirs_commit}/", 1)[-1]) or ""
-                diff, ours_from = compare.file_diff(ours_text, theirs_text), compare.patches_touching(work, series, target)
-            else:  # a patch-dir file ROCKNIX changed: our patch against theirs
-                ours_text = (archive_dir / c.upstream_file).read_text(errors="replace")
-                theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=%B%n---%n", c.sha],
-                                             capture_output=True, text=True).stdout
-                name, diff, ours_from = c.upstream_file, compare.file_diff(ours_text, theirs_text), [c.upstream_file]
-            data = compare.explain(f"c{i}", name, diff, ours_from, c.url, family, ctx, cfg, REPO_ROOT / ".cache" / "ai")
-            if data:
-                c.compare = data
+                target_path = c.paths[0]
+                ours_text = subprocess.run(["git", "show", f"{series}:{target_path}"], cwd=work, capture_output=True, text=True).stdout
+                repo = next(s["repo"] for s in tconf["sources"] if s["id"] == src)
+                theirs_text = filetree.content_at(repo, theirs_commit, c.url.split(f"/blob/{theirs_commit}/", 1)[-1]) or ""
+                return name, compare.file_diff(ours_text, theirs_text), compare.patches_touching(work, series, target_path)
+            ours_text = (archive_dir / c.upstream_file).read_text(errors="replace")  # a patch ROCKNIX changed after our copy
+            theirs_text = subprocess.run(["git", "-C", str(KERNEL_GIT), "show", "--format=%B%n---%n", c.sha],
+                                         capture_output=True, text=True).stdout
+            return c.upstream_file, compare.file_diff(ours_text, theirs_text), [c.upstream_file]
+
+        for i, c in enumerate(differing, 1):
+            try:
+                name, diff, ours_from = inputs(c)
+                data = compare.explain(f"c{i}", name, diff, ours_from, c.url, family, ctx, cfg, REPO_ROOT / ".cache" / "ai")
+                if data:
+                    c.compare = data
+            except Exception as e:  # an explanation is a bonus, never a reason to stop
+                log.warn(f"could not explain {c.upstream_file or c.subject}: {log.redact(str(e))[:300]}", title=f"{family}/{target}")
         ailog.flush_raw("Why our copies differ")
 
     prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
