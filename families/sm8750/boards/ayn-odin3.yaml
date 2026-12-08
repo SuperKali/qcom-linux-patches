@@ -1,0 +1,140 @@
+# AYN Odin 3: components that matter for Linux. Every entry cites its source.
+board: ayn-odin3
+title: AYN Odin 3
+sources:
+  - families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - families/sm8750/targets/edge/archive/0047-arm64-dts-qcom-Add-AYN-Odin3.patch
+  - families/sm8750/targets/edge/archive/0052-arm64-dts-qcom-cq8725s-ayn-wire-ss-through-redriver.patch
+  - families/sm8750/targets/edge/archive/1003-arm64-dts-qcom-ayn-cq8725s-common-hv-haptics.patch
+  - families/sm8750/targets/edge/kernel.config
+  - https://github.com/ROCKNIX/distribution/tree/next/projects/ROCKNIX/devices/SM8750
+  - https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/panel/panel-chipone-icna35xx.c
+  - https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - Armbian maintainer hardware testing, 2026
+components:
+  - role: SoC
+    part: Qualcomm CQ8725S (SM8750 variant, Snapdragon 8 Elite)
+    linux: ayn,odin3 / qcom,cq8725s / qcom,sm8750 on sm8750.dtsi, CQ8725S socinfo ID (patches 0026, 0027)
+    notes: board DT includes cq8725s-ayn-common.dtsi, not in mainline, debug UART7 at 115200
+    source: families/sm8750/targets/edge/archive/0047-arm64-dts-qcom-Add-AYN-Odin3.patch
+  - role: RAM
+    part: LPDDR5X 8, 12, 16 or 24 GB
+    source: https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - role: PMIC
+    part: PM8550, 4x PM8550VE, PM8550VS, PMIH0108, PMK8550
+    bus: SPMI
+    linux: qcom,pm8550 / pm8550ve / pm8550vs rpmh regulators, pon pwrkey, pon resin as volume down
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: GPU
+    part: Adreno 830
+    linux: drm/msm a8xx catalog (0049), GPU and gpucc nodes (0033, 0038), zap qcom/sm8750/gen80000_zap.mbn
+    notes: userspace needs FD_MESA_DEBUG=sysmem because of a GMEM issue
+    source: families/sm8750/targets/edge/archive/0049-drm-msm-a8xx-add-adreno-830-catalog.patch, families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch, Armbian maintainer hardware testing, 2026
+  - role: Display controller
+    part: MDSS / DPU with DSI0 and DP0
+    linux: dispcc-sm8750, msm dpu and dsi, 7nm DSI PHY, mdss_dp0 enabled
+    notes: panel comes up after UEFI handoff only with the dispcc probe reset patch 0700
+    source: families/sm8750/targets/edge/archive/0700-armbian-dispcc-sm8750-knockdown-block-resets-on-probe.patch, Armbian maintainer hardware testing, 2026
+  - role: Display panel
+    part: 6-inch AMOLED, Chipone ICNA3520 based, 1080x1920 at 120 Hz with DSC
+    bus: DSI0, 4 lanes, TE on GPIO86 (mdp_vsync)
+    linux: ayntec,odin3-panel (panel-chipone-icna35xx, icna3520 init), rotation 90
+    notes: TE enable patch 0701, MDSS hw control patch 0702, ROCKNIX DT uses chipone,icna3520
+    source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/panel/panel-chipone-icna35xx.c, https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - role: Touchscreen
+    part: FocalTech FT5426
+    bus: I2C4 @0x38
+    linux: focaltech,ft5426 (edt-ft5x06), IRQ GPIO162, reset GPIO161, 1080x1920
+    source: families/sm8750/targets/edge/archive/0047-arm64-dts-qcom-Add-AYN-Odin3.patch
+  - role: Gamepad MCU
+    part: RSInput gamepad MCU
+    bus: UART15
+    linux: gamepad,rsinput (JOYSTICK_RSINPUT, patch 0031), USB IDs 2020:3001, enable GPIO85
+    notes: 3.3 V MCU rail on GPIO83 off in suspend, resume reinit patch 0508
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: Keys
+    part: power, volume up and down, back paddles M1 and M2
+    linux: pon pwrkey and resin, gpio-keys on PM8550 GPIO6 (vol up) and TLMM GPIO3/GPIO7 (BTN_Z, BTN_C)
+    source: families/sm8750/targets/edge/archive/0047-arm64-dts-qcom-Add-AYN-Odin3.patch
+  - role: RGB LEDs
+    part: 2x Heroic HTR3212, 4 RGB LEDs each
+    bus: i2c_hub_3 and i2c_hub_4 @0x3c
+    linux: heroic,htr3212 (LEDS_HTR3212, patch 0030), shutdown GPIO88 and GPIO87
+    source: families/sm8750/targets/edge/archive/0047-arm64-dts-qcom-Add-AYN-Odin3.patch
+  - role: Fan
+    part: 5 V PWM fan
+    linux: pwm-fan on PM8550 PWM ch3 (40 us period), supply enable GPIO84, cooling-levels from 0601
+    notes: fan rail off in suspend
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: Haptics
+    part: PMIH0108 HV haptics LRA driver
+    bus: SPMI
+    linux: qcom,hv-haptics @f000 (INPUT_QCOM_HV_HAPTICS, patches 1000, 1001), SDAM nvmem pmk8550 @9d00
+    notes: gamepad rumble goes through the rsinput force feedback bridge (1002, 1004)
+    source: families/sm8750/targets/edge/archive/1003-arm64-dts-qcom-ayn-cq8725s-common-hv-haptics.patch
+  - role: Audio codec
+    part: Qualcomm WCD9395 (WCD939x)
+    bus: SoundWire swr1 and swr2 via LPASS rx and tx macros
+    linux: qcom,wcd9395-codec, qcom,sm8750-sndcard model SM8750-AYN (AudioReach q6apm)
+    notes: HPH PCM HiFi and jack fixes in 0063, 0064, 0072 to 0074, 0603, 0604
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: USB-C audio switch
+    part: WCD9395 USBSS mux
+    bus: I2C3 @0x0e
+    linux: qcom,wcd9395-usbss (TYPEC_MUX_WCD939X_USBSS), mode and orientation switch, codec link 0065
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: Speaker amplifiers
+    part: 2x Awinic AW88166
+    bus: I2C5 @0x34 and @0x35, Secondary MI2S
+    linux: awinic,aw88166 (AYN patch 0032), firmware qcom/sm8750/ayn/odin3/aw883xx_acf.bin
+    notes: MI2S start fixes in 0060 and 0612
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: USB-C port
+    part: single USB-C, DWC3 with QMP USB/DP combo PHY, DP Alt Mode
+    linux: qcom,sm8750-pmic-glink (ucsi, altmode), orientation GPIO61, PMIH0108 eUSB2 repeater
+    notes: altmode and mux probe-defer fixes 0509, 0517
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch, https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - role: USB SuperSpeed redriver
+    part: onsemi NB7VPQ904M
+    bus: I2C5 @0x1c
+    linux: onnn,nb7vpq904m (TYPEC_MUX_NB7VPQ904M), retimer and orientation switch
+    source: families/sm8750/targets/edge/archive/0052-arm64-dts-qcom-cq8725s-ayn-wire-ss-through-redriver.patch
+  - role: Wi-Fi 7 and BT 5.4
+    part: Qualcomm WCN7860
+    bus: PCIe0 (Wi-Fi), UART14 (BT)
+    linux: pci17cb,110e (ath12k), qcom,wcn7860-pmu (pwrseq), qcom,wcn7860-bt (btqca)
+    notes: WCN7860 support from 0039 to 0045, scan fixes 1020 to 1024
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch, https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - role: UFS storage
+    part: UFS 4.0, 128 GB to 1 TB
+    linux: ufs-qcom with SM8750 compatible (0066), reset GPIO215, controller resets deleted in DT
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch, https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - role: microSD
+    part: microSD slot
+    bus: sdhc_2
+    linux: sdhci-msm, card detect GPIO55, no-sdio, no-mmc
+    source: families/sm8750/targets/edge/archive/0046-arm64-dts-qcom-Add-AYN-CQ8725S-Common.patch
+  - role: Video codec
+    part: Iris VPU
+    linux: qcom-iris (VIDEO_QCOM_IRIS), default firmware path
+    notes: works as a V4L2 stateful decoder, iris fixes 1030 and up
+    source: Armbian maintainer hardware testing, 2026
+  - role: Remote processors
+    part: ADSP, CDSP, SoCCP
+    linux: qcom_q6v5_pas, firmware qcom/sm8750/ayn/odin3/{adsp,cdsp,soccp}.mbn
+    notes: SoCCP reloaded through PAS so s2idle reaches CX shutdown (0556)
+    source: families/sm8750/targets/edge/archive/0556b-arm64-dts-qcom-cq8725s-ayn-odin3-select-soccp-firmware.patch
+  - role: Battery and charger
+    part: 8000 mAh battery, 60 W charging
+    linux: pmic-glink battmgr (BATTERY_QCOM_BATTMGR), name patch 0503, SM8750 power_now hidden (0705)
+    source: https://www.notebookcheck.net/AYN-reveals-full-specs-of-its-upcoming-flagship-Odin-3-gaming-handheld.1103770.0.html
+  - role: RTC
+    part: PMK8550 RTC
+    bus: SPMI
+    linux: pmk8550_rtc with nvmem offset cell in pmk8550_sdam_2 @0x72
+    notes: RTC registers are TZ-locked, so the wall-clock offset lives in SDAM (0602)
+    source: families/sm8750/targets/edge/archive/0602-ROCKNIX-odin3-rtc-persist-offset-sdam.patch
+  - role: Thermal
+    part: CPU thermal zones with passive cooling
+    linux: CPU cooling maps in sm8750.dtsi (0075), capacity-dmips-mhz (0076)
+    source: families/sm8750/targets/edge/archive/0075-arm64-dts-qcom-sm8750-add-CPU-thermal-cooling.patch

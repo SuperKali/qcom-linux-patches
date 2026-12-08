@@ -1,0 +1,126 @@
+# Lenovo Legion Y700 Gen4: components that matter for Linux. Every entry cites its source.
+board: lenovo-y700-gen4
+title: Lenovo Legion Y700 Gen4
+sources:
+  - families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - families/sm8750/targets/edge/kernel.config
+  - https://lore.kernel.org/linux-arm-msm/20260726143048.130116-1-mitltlatltl@gmail.com/
+  - https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/panel/panel-novatek-nt36536.c
+  - https://www.notebookcheck.net/Lenovo-launches-Snapdragon-8-Elite-powered-Legion-Y700-gaming-tablet.1012434.0.html
+components:
+  - role: SoC
+    part: Qualcomm SM8750 (Snapdragon 8 Elite)
+    linux: lenovo,elden / qcom,sm8750 on sm8750.dtsi
+    notes: board DT carried as a full dts, based on a linux-arm-msm submission, not in mainline
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: RAM
+    part: LPDDR5X 12 or 16 GB
+    source: https://www.notebookcheck.net/Lenovo-launches-Snapdragon-8-Elite-powered-Legion-Y700-gaming-tablet.1012434.0.html
+  - role: PMIC
+    part: PM8550, 4x PM8550VE, PM8550VS, PMIH0108, PMK8550
+    bus: SPMI
+    linux: qcom,pm8550 / pm8550ve / pm8550vs rpmh regulators, pon pwrkey, pon resin as volume down
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: GPU
+    part: Adreno 830
+    linux: drm/msm a8xx catalog (0049), zap qcom/sm8750/LENOVO/elden/gen80000_zap.mbn
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Display panel
+    part: 8.8-inch CSOT PP8807HB1-1 (Novatek NT36536), 1904x3040, 30 to 165 Hz, DSC
+    bus: bonded DSI0 (master) and DSI1, C-PHY, 3 trios each
+    linux: csot,pp8807hb1-1 / novatek,nt36536 (panel-novatek-nt36536), novatek,keep-power-in-sleep
+    notes: board fixes 0702, 0703, 0704, panel 0080a, 0080b, C-PHY clock 0083
+    source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/panel/panel-novatek-nt36536.c
+  - role: Backlight
+    part: Awinic AW99706
+    bus: I2C10 @0x76
+    linux: awinic,aw99706 (BACKLIGHT_AW99706), HWEN GPIO88, max brightness 4095
+    notes: HWEN asserted before the chip ID read (0084), panel bias rails are GPIO regulators
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Boot framebuffer
+    part: simple-framebuffer 1904x3040 a8r8g8b8 at 0xfc800000
+    notes: ABL needs the chosen node to boot, splash region reserved for efifb
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Touchscreen and pen
+    part: Novatek NT36536 integrated touch
+    bus: SPI4
+    linux: novatek,nt36536-ts-spi (out-of-tree nt36536 host-download driver), IRQ GPIO162, pen support
+    notes: firmware novatek/novatek_nt36536_lenovo_elden_csot.bin, double-tap wake patch
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Keys
+    part: power, volume up and down
+    linux: pon pwrkey and resin, gpio-keys on PM8550 GPIO6 (vol up)
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Audio codec
+    part: Qualcomm WCD9395 (WCD939x)
+    bus: SoundWire swr1 and swr2 via LPASS rx and tx macros
+    linux: qcom,wcd9395-codec, qcom,sm8750-sndcard model Lenovo-Y700-Gen4, DP0 audio link
+    notes: headset routed over USB-C through the DIO4480 switches, MBHC fixes 0710, 0711
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Speaker amplifiers
+    part: 2x Awinic AW88461
+    bus: I2C9 @0x34 and @0x37, Secondary MI2S
+    linux: awinic,aw88461 (out-of-tree aw88461 driver patch), firmware awinic/awinic_aw88461_lenovo_elden.bin
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Haptics
+    part: 2x Awinic AW86937
+    bus: I2C6 @0x5a and @0x5b
+    linux: awinic,aw86937 (aw86927 driver plus AW86937 RAM waveform patch), IRQ GPIO99 and GPIO95
+    notes: firmware awinic/awinic_aw86937_lenovo_elden_ram.bin, waveform index 4
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: USB-C long edge
+    part: USB 3 and DP Alt Mode, DWC3 OTG super-speed-plus-gen2x1 with QMP USB/DP combo PHY
+    linux: qcom,sm8750-pmic-glink connector@0, mdss_dp0 to usb_dp_qmpphy_dp_in, orientation GPIO61
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: USB-C short edge
+    part: USB 2.0 only, shares the DWC3 HS port through a GPIO29 gpio-mux
+    linux: pmic-glink connector@1, gpio-mux usb2_mux, two usb-role-switch endpoints
+    notes: UCSI port quirk 0523, shared mux arbitration 0519, role lookup 0518
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: USB-C SBU and audio switches
+    part: 2x DIOO DIO4480
+    bus: I2C5 @0x43 (long edge) and @0x42 (short edge)
+    linux: dioo,dio4480 (fsa4480 driver, compatible added by 0709), mode and orientation switch
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: eUSB2 repeater
+    part: NXP PTN3222
+    bus: I2C5 @0x4f
+    linux: nxp,ptn3222 (phy-nxp-ptn3222), reset on PM8550VE GPIO6, phy of usb_hsphy
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Wi-Fi and BT
+    part: Qualcomm WCN7860
+    bus: PCIe0 (Wi-Fi), UART14 (BT)
+    linux: pci17cb,110e (ath12k) firmware-name LENOVO/elden, qcom,wcn7860-pmu, qcom,wcn7860-bt
+    notes: WAKE# GPIO104 active low, BT uses vendor TLV LENOVO/elden/brhbtfw20.tlv
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: UFS storage
+    part: UFS 4.1, 256 or 512 GB
+    linux: ufs-qcom with SM8750 compatible (0066), reset GPIO215
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts, https://www.notebookcheck.net/Lenovo-launches-Snapdragon-8-Elite-powered-Legion-Y700-gaming-tablet.1012434.0.html
+  - role: microSD
+    part: microSD slot, cards up to 2 TB
+    bus: sdhc_2
+    linux: sdhci-msm, card detect GPIO55 active high, no-sdio, no-mmc
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts, https://www.notebookcheck.net/Lenovo-launches-Snapdragon-8-Elite-powered-Legion-Y700-gaming-tablet.1012434.0.html
+  - role: Video codec
+    part: Iris VPU
+    linux: qcom-iris (VIDEO_QCOM_IRIS), firmware qcom/sm8750/LENOVO/elden/vpu35_4v.mbn
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Remote processors
+    part: ADSP, CDSP, SoCCP
+    linux: qcom_q6v5_pas, firmware qcom/sm8750/LENOVO/elden/{adsp,cdsp,soccp}.mbn
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Crypto engine
+    part: Qualcomm QCE
+    linux: crypto node disabled
+    notes: unbound QCE blocks interconnect sync_state and keeps DDR at 4761 MHz
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts
+  - role: Battery and charger
+    part: 7600 mAh battery, 68 W charging with bypass charging
+    linux: pmic-glink battmgr, qcom,battery-current-inverted (0704), bypass charge_behaviour (0706)
+    notes: SM8750 power_now hidden (0705)
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts, https://www.notebookcheck.net/Lenovo-launches-Snapdragon-8-Elite-powered-Legion-Y700-gaming-tablet.1012434.0.html
+  - role: Thermal
+    part: vapor chamber cooling, no fan node in DT
+    linux: common CPU cooling policy dropped, own 105 C passive CPU trips
+    source: families/sm8750/targets/edge/archive/dt/sm8750-lenovo-elden.dts, https://www.notebookcheck.net/Lenovo-launches-Snapdragon-8-Elite-powered-Legion-Y700-gaming-tablet.1012434.0.html
