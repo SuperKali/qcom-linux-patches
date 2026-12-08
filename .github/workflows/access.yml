@@ -62,18 +62,24 @@ jobs:
           LOG_URL: ${{ steps.log.outputs.url }}
         run: |
           table() { awk -F'|' 'NF > 6 && $2 !~ /Area|:--/ { print $2 $3 $5 }' "$1"; }
-          if git cat-file -e HEAD:docs/access.md 2>/dev/null; then
-            git show HEAD:docs/access.md > /tmp/old.md
-            if [ "$(table /tmp/old.md)" = "$(table docs/access.md)" ]; then
+          git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+          if git cat-file -e origin/main:docs/access.md 2>/dev/null; then
+            git show origin/main:docs/access.md > "$RUNNER_TEMP/old.md"
+            if [ "$(table "$RUNNER_TEMP/old.md")" = "$(table docs/access.md)" ]; then
               echo "Results unchanged, nothing to propose."
               exit 0
             fi
           fi
 
+          # start from main as it is now, a branch on the checked out commit may carry stale workflows
+          cp docs/access.md "$RUNNER_TEMP/access.md"
+          git reset -q --hard
+          git switch -q -C "$BRANCH" refs/remotes/origin/main
+          cp "$RUNNER_TEMP/access.md" docs/access.md
+
           uid=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
           git config user.name "${SLUG}[bot]"
           git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
           git add docs/access.md
           git commit -q -m "docs: refresh the upstream access report" \
             -m "Weekly probe of the git, lore and API channels the tracker reads from." \
