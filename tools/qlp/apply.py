@@ -11,7 +11,7 @@ from pathlib import Path
 from .layout import target_dir
 
 sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
-from common import patching_utils  # noqa: E402
+from common import dt_makefile_patcher, patching_config, patching_utils  # noqa: E402
 
 logging.getLogger("common").setLevel(logging.ERROR)
 logging.getLogger("patching_utils").setLevel(logging.ERROR)
@@ -64,3 +64,23 @@ def apply_series(family: str, target: str, work: Path, archive: Path | None = No
             if after_each:
                 after_each(name, patch)
     return res
+
+
+def bare_files(work: Path, archive: Path) -> list[str]:
+    """Copy dt/ and overlay/ files and patch the DT Makefiles, as Armbian does after the patches. Returns the files copied."""
+    cfg_file = archive / "0000.patching_config.yaml"
+    if not cfg_file.exists():
+        return []
+    pconfig = patching_config.PatchingConfig([str(cfg_file)])
+    roots = {"core": [patching_utils.PatchRootDir(str(archive), "core", "kernel", str(archive))]}
+    params = dt_makefile_patcher.AutoPatcherParams(pconfig, str(work), ["core"], roots, False, None)
+    copied: list[str] = []
+    if pconfig.has_dts_directories:
+        copied += [f for d in dt_makefile_patcher.copy_bare_files(params, "dt") for f in d.files]
+    if pconfig.has_overlay_directories:
+        copied += [f for d in dt_makefile_patcher.copy_bare_files(params, "overlay") for f in d.files]
+    if pconfig.has_autopatch_makefile_dt_configs:
+        for c in pconfig.autopatch_makefile_dt_configs:
+            params.dir_dt_files_copied.setdefault(c.directory, [])
+        dt_makefile_patcher.auto_patch_all_dt_makefiles(params)
+    return [str(Path(f).relative_to(work)) for f in copied]
