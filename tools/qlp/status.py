@@ -107,8 +107,14 @@ def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) 
                         [f"| {_link(res, c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in skipped])
     if res.get("notes"):
         out += ["", "**Notes**", ""] + [f"- {_esc(n)}" for n in res["notes"]]
-    if pending:
-        out += ["", f"{len(pending)} {'commit waits' if len(pending) == 1 else 'commits wait'} for the AI, the next run picks them up."]
+    later = [c for c in pending if c["reason"].startswith("over the")]
+    if later:
+        out += _details(f"{len(later)} picked, past the patch limit of one run", ["Upstream", "Subject"],
+                        [f"| {_link(res, c)} | {_esc(c['subject'])} |" for c in later])
+        out.append("They are tried once the open pull requests are merged or closed.")
+    if len(pending) > len(later):
+        n = len(pending) - len(later)
+        out += ["", f"{n} {'commit waits' if n == 1 else 'commits wait'} for the AI, the next run picks them up."]
     out += ["", f"<!-- qlp-status {fingerprint(res)} -->"]
     return "\n".join(out) + "\n"
 

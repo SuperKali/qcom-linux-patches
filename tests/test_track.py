@@ -168,3 +168,15 @@ def test_only_the_stable_branch_of_mainline_counts_as_floating(tmp_path):
     assert not bump.floating("branch:linux-7.0.11", None) and not bump.floating("tag:v7.3.1", None)
     (tmp_path / "Makefile").write_text("# SPDX\nVERSION = 7\nPATCHLEVEL = 3\nSUBLEVEL = 9\nEXTRAVERSION =\n")
     assert bump.version_of(tmp_path) == "v7.3.9"
+
+
+def test_status_lists_the_picks_past_the_run_limit():
+    from qlp.status import render
+
+    res = {"family": "f", "target": "edge", "repo": "https://github.com/radxa/kernel.git", "candidates": [
+        {"sha": "aa1b89e1c3b7" + "0" * 28, "status": "pending", "subject": "media: qcom: iris: venc: add the HEVC tier control",
+         "reason": "over the 40 patch limit for one run"},
+        {"sha": "b" * 40, "status": "pending", "subject": "s", "reason": "waiting for the AI assessment"}]}
+    text = render(res, None, None, [])
+    assert "1 picked, past the patch limit of one run" in text and "radxa/kernel/commit/aa1b89e1c3b7" in text
+    assert "1 commit waits for the AI" in text
