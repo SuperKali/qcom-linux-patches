@@ -23,21 +23,44 @@ MAX_CALLS = 40   # descriptions are outside the per-run budget, so they get thei
 
 
 TRAILER = re.compile(r"^[A-Za-z-]+: \S")
-MAX_PARAGRAPH = 600
+MAX_PARAGRAPH = 450
+MIN_TEXT = 200
+LIST = re.compile(r"^(\d+[.)]|[-*]) ")
 
 
 def paragraph(message: str) -> str:
-    """First paragraph of a commit message body, unwrapped: the upstream author's own words."""
+    """Opening prose of a commit message body, unwrapped: the upstream author's own words.
+
+    Paragraphs are joined until the text says something (MIN_TEXT). Indented logs and code are left out together
+    with the sentence ending in a colon that introduces them, a colon that introduces a list ends the text, and the
+    result is cut at a sentence end."""
     body = message.split("\n", 1)[1] if "\n" in message else ""
-    for block in body.strip().split("\n\n"):
-        lines = [l.strip() for l in block.splitlines() if l.strip()]
-        if lines and not all(TRAILER.match(l) or l.startswith("(cherry picked") for l in lines):
-            text = " ".join(lines)
-            if len(text) > MAX_PARAGRAPH:
-                cut = text[:MAX_PARAGRAPH].rsplit(". ", 1)[0]
-                text = cut + "." if len(cut) > 80 else text[:MAX_PARAGRAPH].rsplit(" ", 1)[0] + " ..."
-            return text
-    return ""
+    blocks = [b for b in body.strip().split("\n\n") if b.strip()]
+    text = ""
+    for i, block in enumerate(blocks):
+        lines = block.splitlines()
+        if lines[0].startswith((" ", "\t")):
+            continue
+        prose = [l.strip() for l in lines if l.strip()]
+        if all(TRAILER.match(l) or l.startswith("(cherry picked") for l in prose):
+            break
+        if text and LIST.match(prose[0]):
+            break
+        part = " ".join(prose)
+        if part.endswith(":"):
+            nxt = blocks[i + 1] if i + 1 < len(blocks) else ""
+            if nxt.startswith((" ", "\t")):  # introduces a log or code: drop that sentence
+                part = part[: part.rfind(". ") + 1] if ". " in part else ""
+            else:  # introduces a list: the sentence is the summary
+                text = f"{text} {part[:-1]}.".strip()
+                break
+        text = f"{text} {part}".strip()
+        if len(text) >= MIN_TEXT:
+            break
+    if len(text) > MAX_PARAGRAPH:
+        cut = text[:MAX_PARAGRAPH].rsplit(". ", 1)[0]
+        text = cut + "." if len(cut) > 80 else text[:MAX_PARAGRAPH].rsplit(" ", 1)[0] + " ..."
+    return text
 
 
 def fallback(g: Group, picks: list, messages: dict[str, str] | None = None) -> None:

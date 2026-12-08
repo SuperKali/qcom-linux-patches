@@ -78,7 +78,11 @@ def test_fallback_title_of_a_single_patch_is_its_subject():
            "Second paragraph.\n\nSigned-off-by: A <a@b>\n")
     describe.fallback(g, [_c("1", "clk: qcom: clk-rcg2: fix mnd", reason="notes; terse", kconfig={})], {"1": msg})
     assert g.title == "clk: qcom: clk-rcg2: fix mnd"
-    assert g.text == "The M/N computation overflowed a u16 and left pre_div at 0."
+    assert g.text == "The M/N computation overflowed a u16 and left pre_div at 0. Second paragraph."
+    lst = "s\n\nFix three bugs in the MND math:\n\n1) n_max is a u16\n   and overflows.\n\n2) pre_div is 0.\n"
+    assert describe.paragraph(lst) == "Fix three bugs in the MND math."
+    log = "s\n\nRequests race. Two threads, 20000 runs:\n\n  MISMATCH=17030\n\nA mismatch is a stale frame.\n"
+    assert describe.paragraph(log) == "Requests race. A mismatch is a stale frame."
     assert describe.paragraph("subject\n\nSigned-off-by: A <a@b>\n(cherry picked from commit abc)\n") == ""
     g2 = groups.Group("y", "run:2:", ["1", "2"])
     describe.fallback(g2, [_c("1", "media: iris: a", kconfig={}), _c("2", "media: iris: b", kconfig={})])
