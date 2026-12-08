@@ -17,6 +17,7 @@ jobs:
   changes:
     name: Changes
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       apply: ${{ steps.plan.outputs.apply }}
       has_apply: ${{ steps.plan.outputs.has_apply }}
@@ -49,6 +50,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.tests == 'true' || needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,6 +111,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.has_apply == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -144,6 +147,7 @@ jobs:
     needs: [changes, tests, apply]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check the job results
         env:
