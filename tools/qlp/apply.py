@@ -43,8 +43,8 @@ def ordered_patch_files(archive: Path) -> list[patching_utils.PatchFileInDir]:
     return series + normal
 
 
-def apply_series(family: str, target: str, work: Path) -> ApplyResult:
-    archive = target_dir(family, target) / "archive"
+def apply_series(family: str, target: str, work: Path, archive: Path | None = None) -> ApplyResult:
+    archive = archive or target_dir(family, target) / "archive"
     res = ApplyResult()
     options = {"allow_recreate_existing_files": False, "set_patch_date": False}
     for pf in ordered_patch_files(archive):

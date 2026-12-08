@@ -145,7 +145,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 The repo commands take `--family <name>` (repeatable) to work on one family only.
 
-`apply-check` fetches the kernel bases from GitHub mirrors (gregkh/linux, radxa/kernel) and only applies the family series. Armbian also applies a few extra driver patches first, so a full Armbian build is still the real test.
+`apply-check` fetches the kernel bases from GitHub mirrors (gregkh/linux, radxa/kernel) and only applies the family series. The UNO Q U-Boot patches are applied the same way on the arduino/u-boot branch tip, in Verify and every night, because Armbian builds that branch unpinned. Armbian also applies a few extra driver patches first, so a full Armbian build is still the real test.
 
 Run the tests with:
 

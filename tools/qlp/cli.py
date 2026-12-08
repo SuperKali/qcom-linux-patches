@@ -66,23 +66,30 @@ def cmd_check(a: argparse.Namespace) -> int:
 def cmd_apply_check(a: argparse.Namespace) -> int:
     from .apply import apply_series
     from .gitops import fetch_base, worktree
+    from .layout import FAMILIES_DIR
 
     cols = ["Target", "Base", "Commit", "Patches", "Applied", "Fuzz", "Failed", "Result"]
     r = Report("Apply check", cols, right=("Patches", "Applied", "Fuzz", "Failed"))
     r.note(APPLY_NOTE)
     issues: list[tuple[str, str, list[str]]] = []
     for fam in _families(a.family):
-        for target, info in load_lock(fam)["targets"].items():
+        lock = load_lock(fam)
+        series = [(t, i.get("KERNELSOURCE"), i["KERNELBRANCH"], None) for t, i in lock["targets"].items()]
+        if lock.get("uboot"):  # Armbian builds the U-Boot branch tip with these patches on top
+            ub = lock["uboot"]
+            series.append(("u-boot", ub["BOOTSOURCE"], ub["BOOTBRANCH"], FAMILIES_DIR / fam / "u-boot" / "archive"))
+        for target, source, ref, archive in series:
             if a.target and target not in a.target:
                 continue
-            with log.group(f"Apply {fam}/{target} on {info['KERNELBRANCH']}"):
-                log.info(f"fetching {info['KERNELBRANCH']} from {info.get('KERNELSOURCE') or 'gregkh/linux'}")
-                sha = fetch_base(info.get("KERNELSOURCE"), info["KERNELBRANCH"])
+            info = {"KERNELBRANCH": ref}
+            folder = f"families/{fam}/u-boot/archive" if archive else f"families/{fam}/targets/{target}/archive"
+            with log.group(f"Apply {fam}/{target} on {ref}"):
+                log.info(f"fetching {ref} from {source or 'gregkh/linux'}")
+                sha = fetch_base(source, ref)
                 log.info(f"base {sha[:12]}, applying the series")
-                res = apply_series(fam, target, worktree(f"{fam}-{target}", sha))
+                res = apply_series(fam, target, worktree(f"{fam}-{target}", sha), archive)
                 for name in res.failed:
-                    log.error(f"{name} does not apply on {sha[:12]}", title=f"{fam}/{target}",
-                              file=f"families/{fam}/targets/{target}/archive/{name}")
+                    log.error(f"{name} does not apply on {sha[:12]}", title=f"{fam}/{target}", file=f"{folder}/{name}")
                 for name, tags in res.problems.items():
                     if name not in res.failed:
                         log.info(f"{name}: {', '.join(tags)}")

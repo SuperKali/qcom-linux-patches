@@ -20,10 +20,14 @@ def test_family_yaml_applies_all_targets_of_that_family():
 
 
 def test_apply_code_or_unknown_base_checks_everything():
-    assert len(plan(["tools/qlp/apply.py"])["apply"]) == 6
-    assert len(plan(None)["apply"]) == 6 and plan(None)["tests"]
+    assert len(plan(["tools/qlp/apply.py"])["apply"]) == 7
+    assert len(plan(None)["apply"]) == 7 and plan(None)["tests"]
 
 
 def test_workflow_or_image_change_runs_nothing():
     p = plan([".github/workflows/track.yml", "docs/images/pipeline.png"])
     assert p["apply"] == [] and not p["tests"] and not p["lint"]
+
+
+def test_a_u_boot_patch_checks_only_u_boot():
+    assert plan(["families/qrb2210/u-boot/archive/0001-qcom-add-extlinux.patch"])["apply"] == [{"family": "qrb2210", "target": "u-boot"}]

@@ -125,3 +125,25 @@ jobs:
           git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
           ./qlp pr --json "$RUNNER_TEMP/track.json" --log-url "${{ steps.log.outputs.url }}" \
             --push-url "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+  uboot:
+    name: Check U-Boot qrb2210
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Apply our patches on the branch tip Armbian builds
+        run: ./qlp apply-check --family qrb2210 --target u-boot --verbose
