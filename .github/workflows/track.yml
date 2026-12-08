@@ -122,6 +122,9 @@ jobs:
         with:
           app-id: ${{ vars.QLP_APP_ID }}
           private-key: ${{ secrets.QLP_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Open or update the pull request
         env:
