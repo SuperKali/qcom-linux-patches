@@ -24,16 +24,16 @@ MAX_CALLS = 40   # descriptions are outside the per-run budget, so they get thei
 def fallback(g: Group, picks: list) -> None:
     """Without the AI: the subject of a single commit, the common prefix of a set, and the assessment reasons."""
     first = picks[0]
-    if len(picks) == 1:
+    if g.key == "config":  # the commit subject says defconfig, the pull request changes kernel.config
+        opts = [f"CONFIG_{k}" for c in picks for k in c.kconfig]
+        g.title = f"kernel.config: enable {', '.join(opts[:3])}" + (f" and {len(opts) - 3} more" if len(opts) > 3 else "")
+    elif len(picks) == 1:
         g.title = first.subject
     elif g.key == "sync":
         g.title = f"sync {len(picks)} files with upstream"
-    elif g.key == "config":
-        opts = [f"CONFIG_{k}" for c in picks for k in c.kconfig]
-        g.title = f"kernel.config: enable {', '.join(opts[:3])}" + (f" and {len(opts) - 3} more" if len(opts) > 3 else "")
     else:
         common = prefix(first.subject) if all(prefix(c.subject) == prefix(first.subject) for c in picks) else ""
-        g.title = f"{common}: {len(picks)} patches from one series" if common else f"{len(picks)} related patches"
+        g.title = f"{common}: {len(picks)} patches from one series" if common else f"{first.subject} and {len(picks) - 1} more"
     reasons = list(dict.fromkeys(c.reason for c in picks if c.reason))
     g.text = " ".join(r.rstrip(".") + "." for r in reasons[:3])
     tests = [c.review.get("test") for c in picks if c.review and c.review.get("test")]

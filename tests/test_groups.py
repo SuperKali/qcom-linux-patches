@@ -79,3 +79,14 @@ def test_fallback_title_of_a_single_patch_is_its_subject():
     g2 = groups.Group("y", "run:2:", ["1", "2"])
     describe.fallback(g2, [_c("1", "media: iris: a", kconfig={}), _c("2", "media: iris: b", kconfig={})])
     assert g2.title == "media: iris: 2 patches from one series"
+
+
+def test_fallback_title_of_config_and_mixed_groups():
+    from qlp import describe
+
+    g = groups.Group("kernel-config", "config", ["1"])
+    describe.fallback(g, [_c("1", "arm64: defconfig: enable x", kconfig={"SENSORS_EMC2305": "m"})])
+    assert g.title == "kernel.config: enable CONFIG_SENSORS_EMC2305"
+    g2 = groups.Group("y", "run:2:", ["1", "2"])
+    describe.fallback(g2, [_c("1", "rpmb: core: guard", kconfig={}), _c("2", "scsi: ufs: rpmb: decouple", kconfig={})])
+    assert g2.title == "rpmb: core: guard and 1 more"
