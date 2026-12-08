@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stephan Gerhold <stephan.gerhold@linaro.org>
+Date: Thu, 14 Aug 2025 11:18:06 +0200
+Subject: driver core: platform: Add option to skip/delay applying clock
+ defaults
+
+Currently, the platform driver core always calls of_clk_set_defaults()
+before calling the driver probe() function. This will apply any
+"assigned-clock-parents" and "assigned-clock-rates" specified in the device
+tree. However, in some situations, these defaults cannot be safely applied
+before the driver has performed some early initialization. Otherwise, the
+clock operations might fail or the device could malfunction.
+
+Add a "driver_managed_clk_defaults" option to the platform_driver struct,
+similar to the existing "driver_managed_dma" option. If this option is set,
+applying the clock defaults is skipped in the platform driver core and the
+driver must do this itself when ready.
+
+Signed-off-by: Stephan Gerhold <stephan.gerhold@linaro.org>
+(cherry picked from commit 3218429c5495d54868da5067367f869471a08c42)
+Signed-off-by: SuperKali <hello@superkali.me>
+---
+ drivers/base/platform.c         | 8 +++++---
+ include/linux/platform_device.h | 6 ++++++
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/base/platform.c b/drivers/base/platform.c
+index 111111111111..222222222222 100644
+--- a/drivers/base/platform.c
++++ b/drivers/base/platform.c
+@@ -1494,9 +1494,11 @@ static int platform_probe(struct device *_dev)
+ 	if (unlikely(drv->probe == platform_probe_fail))
+ 		return -ENXIO;
+ 
+-	ret = of_clk_set_defaults(_dev->of_node, false);
+-	if (ret < 0)
+-		return ret;
++	if (!drv->driver_managed_clk_defaults) {
++		ret = of_clk_set_defaults(_dev->of_node, false);
++		if (ret < 0)
++			return ret;
++	}
+ 
+ 	ret = dev_pm_domain_attach(_dev, PD_FLAG_ATTACH_POWER_ON |
+ 					 PD_FLAG_DETACH_POWER_OFF);
+diff --git a/include/linux/platform_device.h b/include/linux/platform_device.h
+index 111111111111..222222222222 100644
+--- a/include/linux/platform_device.h
++++ b/include/linux/platform_device.h
+@@ -292,6 +292,12 @@ struct platform_driver {
+ 	 * to setup and manage their own I/O address space.
+ 	 */
+ 	bool driver_managed_dma;
++	/*
++	 * Skip calling of_clk_set_defaults() before calling the probe function.
++	 * Use this if the driver needs to perform some initialization before
++	 * clock defaults (parent, rates) are applied.
++	 */
++	bool driver_managed_clk_defaults;
+ };
+ 
+ #define to_platform_driver(drv)	(container_of((drv), struct platform_driver, \
+-- 
+Armbian
+
