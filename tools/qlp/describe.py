@@ -43,12 +43,14 @@ def fallback(g: Group, picks: list) -> None:
 
 
 def _commit(c, work: Path) -> dict:
+    if c.kconfig:  # only the options we set matter, the rest of the defconfig commit is already in our config
+        return {"subject": c.subject, "set_in_our_kernel_config": [f"CONFIG_{k}={v}" for k, v in c.kconfig.items()],
+                "why_we_take_it": c.reason, "hardware": (c.ai or {}).get("hardware", "")}
     msg = subprocess.run(["git", "log", "-1", "--format=%B", c.sha], cwd=work, capture_output=True, text=True).stdout
     stat = subprocess.run(["git", "show", "--format=", "--stat=100", c.sha], cwd=work, capture_output=True, text=True).stdout
     return {"subject": c.subject, "message": msg[:MAX_MESSAGE], "stat": stat.strip().splitlines()[-12:],
             "why_we_take_it": c.reason, "hardware": (c.ai or {}).get("hardware", ""),
-            "review": (c.review or {}).get("notes", []), "fixes_our_patch": c.fixes,
-            "set_in_our_kernel_config": [f"CONFIG_{k}={v}" for k, v in (c.kconfig or {}).items()]}
+            "review": (c.review or {}).get("notes", []), "fixes_our_patch": c.fixes}
 
 
 def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: Path, cfg: AIConfig, state: Path) -> None:

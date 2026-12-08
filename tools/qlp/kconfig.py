@@ -50,11 +50,37 @@ def _olddefconfig(work: Path, text: str) -> dict[str, str]:
     return evidence.load_config(work / ".config")
 
 
+def _savedefconfig(work: Path, text: str) -> str:
+    _olddefconfig(work, text)
+    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", "savedefconfig"), cwd=work, env=build.clean_env(),
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(f"savedefconfig failed: {r.stderr.strip()[-300:]}")
+    return (work / "defconfig").read_text()
+
+
+def _body(text: str) -> list[str]:
+    return [l for l in text.splitlines() if l and not l.startswith("# Armbian")]
+
+
+def normalize(original: str, edited: str, work: Path) -> str:
+    """Put the new options where savedefconfig puts them, like the Armbian config tooling does, when the file is a
+    savedefconfig of our tree. Otherwise the edited text with the options at the end is kept."""
+    try:
+        if _body(_savedefconfig(work, original)) != _body(original):
+            return edited
+        header = [l for l in original.splitlines() if l.startswith("# Armbian")]
+        return "\n".join(header + _body(_savedefconfig(work, edited))) + "\n"
+    except RuntimeError:
+        return edited
+
+
 def apply(path: Path, options: dict[str, str], work: Path) -> tuple[str, dict[str, str]]:
     """New kernel.config text and the options olddefconfig dropped (unknown symbol or unmet dependency)."""
-    text = edit(path.read_text(), options)
+    original = path.read_text()
+    text = edit(original, options)
     after = _olddefconfig(work, text)
     dropped = {k: v for k, v in options.items() if after.get(k, after.get(f"CONFIG_{k}")) not in ("y", "m")}
     if dropped:
-        text = edit(path.read_text(), {k: v for k, v in options.items() if k not in dropped})
-    return text, dropped
+        text = edit(original, {k: v for k, v in options.items() if k not in dropped})
+    return normalize(original, text, work), dropped
