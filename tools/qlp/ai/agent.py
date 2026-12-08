@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -53,8 +54,15 @@ def _github(path: str, params: dict | None = None) -> dict:
     headers = {"accept": "application/vnd.github+json", "user-agent": "qlp"}
     if os.environ.get("GH_TOKEN"):
         headers["authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code != 401 or "authorization" not in headers:
+            raise
+        headers.pop("authorization")  # the app token lasts one hour, a long run goes on without it
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+            return json.loads(r.read())
 
 
 class Toolbox:
