@@ -21,7 +21,7 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 |  |  | u-boot | `qcom-mainline` (arduino/u-boot) | 2 | - |
 | **sc8280xp** | Radxa Dragon Q8B<br>Lenovo ThinkPad X13s | edge | `linux-7.3.y` | 97 | 22 |
 |  |  | vendor | `linux-7.0.11` (radxa/kernel) | 2 | 22 |
-| **sm8750** | AYN Odin 3<br>Lenovo Y700 Gen4 | edge | `v7.3.7` | 111 | - |
+| **sm8750** | AYN Odin 3<br>Lenovo Y700 Gen4 | edge | `v7.3.7` | 114 | - |
 
 <sub>Imported from armbian/build `05cb2c327a4f`. Run `./qlp docs` to refresh this table.</sub>
 <!-- boards:end -->
