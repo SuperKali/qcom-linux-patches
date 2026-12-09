@@ -42,3 +42,12 @@ def test_save_writes_back_changed_new_and_dropped_commits(tmp_path, monkeypatch)
         raise AssertionError("edit dropped unsaved commits")
     except RuntimeError as e:
         assert "qlp save has not written" in str(e)
+
+
+def test_a_patch_without_a_date_header_keeps_having_none():
+    from qlp.bump import keep_dateless
+
+    text = "From 0000 Mon Sep 17 00:00:00 2001\nFrom: A <a@a>\nDate: Wed, 9 Dec 2026 11:03:27 +0000\nSubject: x\n\nbody\nDate: in body\n"
+    assert keep_dateless(text, True) == text
+    out = keep_dateless(text, False)
+    assert "Date: Wed" not in out and "Date: in body" in out

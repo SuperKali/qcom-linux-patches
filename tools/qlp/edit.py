@@ -2,8 +2,9 @@
 
 `qlp edit` applies the series on its base the way Armbian does, one commit per patch with the patch's author, date
 and message, and marks each commit with its patch file in a git note that follows rebase and amend. Change the
-commits there with plain git. `qlp save` writes them back: changed patches are exported in Armbian's format, new
-commits become new patch files in the family's own number range, and patches whose commits are gone are removed.
+commits there with plain git. `qlp save` writes them back: the commits changed since `qlp edit` are exported in
+Armbian's format, new commits become new patch files in the family's own number range, and patches whose commits
+are gone are removed. Untouched patches keep their file as it is.
 Patch files that hold several patches and the dt/ and overlay/ files are not touched, edit those in the archive.
 """
 
@@ -18,7 +19,7 @@ import git as gitpython
 
 from . import log
 from .apply import apply_series, ordered_patch_files
-from .bump import _commit_as
+from .bump import _commit_as, keep_dateless
 from .gitops import CACHE, fetch_base, worktree
 from .importer import load_lock
 from .layout import load_family, target_dir
@@ -73,6 +74,7 @@ def edit(family: str, target: str, force: bool = False) -> tuple[Path, list[str]
     _git(work, "update-ref", "-d", ref, check=False)
     identity = _identity(work)
     failed: list[str] = []
+    prints: dict[str, str] = {}
 
     def each(name: str, patch) -> None:
         if {"failed_apply", "missing_file", "invalid_diff"} & set(patch.problems):
@@ -82,11 +84,22 @@ def edit(family: str, target: str, force: bool = False) -> tuple[Path, list[str]
             return
         sha = _commit_as(work, patch, identity)
         _note(work, ref, name, sha)
+        prints[name] = _fingerprint(work, sha)
 
     apply_series(family, target, work, after_each=each)
     state.write_text(json.dumps({"base": base, "kernelbranch": info["KERNELBRANCH"], "head": _git(work, "rev-parse", "HEAD"),
-                                 "failed": sorted({f.split(":")[0] for f in failed})}))
+                                 "failed": sorted({f.split(":")[0] for f in failed}), "prints": prints}))
     return work, failed
+
+
+def _fingerprint(work: Path, sha: str) -> str:
+    """Author, message and the change itself without line numbers: equal when a rebase only moved the commit."""
+    import hashlib
+
+    meta = _git(work, "show", "-s", "--format=%an%n%ae%n%B", sha)
+    diff = subprocess.run(["git", "show", "--format=", sha], cwd=work, capture_output=True, text=True).stdout
+    pid = subprocess.run(["git", "patch-id", "--stable"], cwd=work, input=diff, capture_output=True, text=True).stdout.split()
+    return hashlib.sha256((meta + "\0" + (pid[0] if pid else "")).encode()).hexdigest()
 
 
 def _slug(subject: str) -> str:
@@ -124,9 +137,15 @@ def save(family: str, target: str) -> dict[str, list[str]]:
     for sha in _git(work, "rev-list", "--reverse", f"{base}..HEAD").split():
         note = _git(work, "notes", "--ref", notes(family, target), "show", sha, check=False)
         name = note.split(":")[0] if note else ""
+        same = bool(note) and data.get("prints", {}).get(note) == _fingerprint(work, sha)
         if name in multi:
             kept.add(name)
-            log.warn(f"{name} holds several patches, edit it in the archive, the tree change is not saved")
+            if not same:
+                log.warn(f"{name} holds several patches, edit it in the archive, the tree change is not saved")
+            continue
+        if same and (archive / name).exists():
+            kept.add(name)  # unchanged since qlp edit: the file stays as it is, offsets and all
+            order.append(name)
             continue
         text = mbox_safe(_export(repo, sha))
         if not name:
@@ -138,6 +157,9 @@ def save(family: str, target: str) -> dict[str, list[str]]:
         kept.add(name)
         order.append(name)
         path = archive / name
+        if path.exists():  # a patch that had no Date header keeps having none
+            head = path.read_text(errors="replace").split("\n\n", 1)[0]
+            text = keep_dateless(text, "\nDate: " in "\n" + head)
         if not path.exists() or path.read_text() != text:
             path.write_text(text)
             if name not in out["added"]:
