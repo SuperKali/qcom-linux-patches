@@ -27,16 +27,17 @@ def changed_files(base: str | None, head: str) -> list[str] | None:
 def plan(files: list[str] | None) -> dict:
     targets = [{"family": f, "target": t} for f in all_families() for t in load_lock(f)["targets"]]
     targets += [{"family": f, "target": "u-boot"} for f in all_families() if load_lock(f).get("uboot")]
-    if files is None or any(f.startswith(APPLY_TOOLING) for f in files):
-        apply = targets
-    else:
-        def touched(fam: str, tgt: str) -> bool:
-            own = (f"families/{fam}/u-boot/" if tgt == "u-boot" else f"families/{fam}/targets/{tgt}/",
-                   f"families/{fam}/family.yaml", f"families/{fam}/armbian.lock.yaml", f"families/{fam}/base.yaml")
-            return any(f.startswith(own) for f in files)
-        apply = [t for t in targets if touched(t["family"], t["target"])]
+    def touched(fam: str, tgt: str) -> bool:
+        own = (f"families/{fam}/u-boot/" if tgt == "u-boot" else f"families/{fam}/targets/{tgt}/",
+               f"families/{fam}/family.yaml", f"families/{fam}/armbian.lock.yaml", f"families/{fam}/base.yaml")
+        return files is None or any(f.startswith(own) for f in files)
+
+    own = [t for t in targets if touched(t["family"], t["target"])]
+    apply = targets if files is None or any(f.startswith(APPLY_TOOLING) for f in files) else own
     return {
         "apply": apply,
+        # compile what changed, only for targets whose own patches or config changed, never for a tooling change
+        "build": [t for t in own if t["target"] != "u-boot"],
         "tests": files is None or any(f.startswith(TESTED) for f in files),
         "lint": files is None or any(f.startswith(LINTED) for f in files),
         "files": len(files) if files is not None else "all",

@@ -21,6 +21,7 @@ jobs:
     outputs:
       apply: ${{ steps.plan.outputs.apply }}
       has_apply: ${{ steps.plan.outputs.has_apply }}
+      build: ${{ steps.plan.outputs.build }}
       tests: ${{ steps.plan.outputs.tests }}
       lint: ${{ steps.plan.outputs.lint }}
     steps:
@@ -122,6 +123,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python
@@ -138,6 +140,18 @@ jobs:
 
       - name: Apply the series on its base
         run: ./qlp apply-check --family ${{ matrix.family }} --target ${{ matrix.target }} --verbose
+
+      - name: Install the arm64 compiler
+        if: contains(fromJSON(needs.changes.outputs.build), format('{0}/{1}', matrix.family, matrix.target))
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev
+
+      - name: Compile what the change touches
+        if: contains(fromJSON(needs.changes.outputs.build), format('{0}/{1}', matrix.family, matrix.target))
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: ./qlp build ${{ matrix.family }}/${{ matrix.target }} --changed "$BASE"
 
       - name: Upload the full log
         if: always()
