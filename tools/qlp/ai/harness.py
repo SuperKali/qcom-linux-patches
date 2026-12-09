@@ -179,6 +179,30 @@ def _read_cache(book: memo.Memo, key: str, legacy: Path, days: int) -> dict | No
     return saved
 
 
+class Deferral:
+    """Set once the AI defers in this run (quota, rate limit, run time or budget). Every later task returns
+    "deferred" at once instead of waiting through its own retries, cached answers are still served."""
+
+    def __init__(self) -> None:
+        self.reason = ""
+        self._lock = threading.Lock()
+
+    def set(self, reason: str) -> None:
+        with self._lock:
+            if not self.reason:
+                self.reason = reason or "the AI deferred"
+
+    def clear(self) -> None:
+        with self._lock:
+            self.reason = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.reason)
+
+
+DEFERRED = Deferral()
+
+
 def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, tools=None) -> Outcome:
     """tools: an agent.Toolbox to let the model look things up, one provider call per turn.
     task.meta may set max_turns (lookup turns), max_calls (calls this task may spend) and max_tools_per_turn."""
@@ -198,6 +222,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
         if out.data:
             _post_check(task, out.data, out)
         return out
+    if DEFERRED:
+        return Outcome("deferred", errors=[DEFERRED.reason])
 
     budget = Budget(cfg, usage_log(state_dir))
     contexts = [cfg.context_lines] + ([cfg.context_lines_retry] if task.type in RESOLVE and task.files else [])
@@ -208,8 +234,11 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
 
     def allow(n: int = 0) -> str | None:
         if cap is not None and spent[0] + n >= cap:
-            return f"task budget of {cap} calls used"
-        return budget.allow(n)
+            return f"task budget of {cap} calls used"  # this task only, the run goes on
+        stop = budget.allow(n)
+        if stop:
+            DEFERRED.set(stop)
+        return stop
 
     history: list | None = None
     i = 0
@@ -236,6 +265,8 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
                 reply = call(cfg, prompt.system, prompt.user, max_tokens=limit, model=model, thinking=thinking, effort=effort)
                 meter = {"calls": getattr(reply, "calls", 1) or 1, "usage": dict(reply.usage)}
         except providers.Deferred as e:
+            if not str(e).startswith("task budget"):
+                DEFERRED.set(str(e))
             return Outcome("deferred", errors=[str(e)], calls=out.calls + meter["calls"], usage=out.usage)
         except providers.ProviderError as e:
             out.calls += meter["calls"]

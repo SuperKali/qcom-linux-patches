@@ -1,7 +1,7 @@
 """Explain why our copy of a followed file differs from upstream (task T8), with lookups in our tree and armbian/build.
 
 The comparisons have their own call budget per run (compare_max_calls) and fewer lookup turns (compare_tool_turns).
-After the first deferred call (quota, rate limit, run time, budget) DEFERRED is set and explain returns None at once.
+Once the comparisons used their budget, or the AI deferred in this run, explain returns None at once.
 """
 
 from __future__ import annotations
@@ -20,15 +20,17 @@ from .ai.tasks import Task
 
 MAX_DIFF_LINES = 600
 STYLE = {"keep-ours": "green", "take-theirs": "yellow", "merge-both": "cyan", "unsure": "red"}
-DEFERRED = False  # set when a comparison deferred: the rest of this run is skipped, check it after explain returns None
-_CALLS = [0]      # calls spent on comparisons in this run
+_CALLS = [0]  # calls spent on comparisons in this run
 
 
 def reset() -> None:
-    """Start a new run: clear the deferred flag and the call count."""
-    global DEFERRED
-    DEFERRED = False
+    """Start a new run: clear the call count."""
     _CALLS[0] = 0
+
+
+def exhausted(cfg: AIConfig) -> bool:
+    """No more comparisons in this run: their budget is used, or the AI deferred."""
+    return _CALLS[0] >= cfg.compare_max_calls or bool(harness.DEFERRED)
 
 
 def file_diff(ours: str, theirs: str) -> str:
@@ -44,15 +46,10 @@ def patches_touching(work: Path, series: str, path: str) -> list[str]:
 
 
 def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family: str, ctx: dict, cfg: AIConfig, state: Path) -> dict | None:
-    """The model's answer, or None. None with DEFERRED set means the AI deferred and later files are not asked."""
-    global DEFERRED
-    if DEFERRED:
+    """The model's answer, or None. After None, exhausted(cfg) says whether later files are worth asking."""
+    if exhausted(cfg):
         return None
     left = cfg.compare_max_calls - _CALLS[0]
-    if left <= 0:
-        DEFERRED = True
-        log.warn(f"compare budget of {cfg.compare_max_calls} calls used, the other files wait for the next run", title="compare")
-        return None
     fields = {"FAMILY": family, "FILE_JSON": json.dumps({"name": name, "diff": diff, "ours_from": ours_from, "upstream": url}, indent=1)}
     # the URL carries the upstream HEAD commit, which moves on every push: the key uses the content only
     key = {"FAMILY": family, "name": name, "diff": hashlib.sha256(diff.encode()).hexdigest(), "ours_from": ours_from}
@@ -72,6 +69,7 @@ def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family
             note += f"  [dim]{ailog.plural(len(res.tool_log), 'lookup')}[/]"
     ailog.call("compare:1", n, 1, res, note)
     if res.status == "deferred":
-        DEFERRED = True
         log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the other files wait for the next run", title="compare")
+    elif _CALLS[0] >= cfg.compare_max_calls:
+        log.warn(f"compare budget of {cfg.compare_max_calls} calls used, the other files wait for the next run", title="compare")
     return res.data if res.status == "ok" else None
