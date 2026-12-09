@@ -118,8 +118,13 @@ def test_the_bump_flags_what_the_release_removed_that_our_patch_still_uses(tmp_p
     run("commit", "-qam", "backport gen2 again")
     tip = run("rev-parse", "HEAD")
     assert removed_uses(tmp_path, [old, new], {"0015-dts.patch": ours}, tip) == []  # another patch brings it back
-    assert removed_uses(tmp_path, [old, new], {"0015-dts.patch:1": new, "0015-dts.patch:2": ours}, ours) == [
-        {"patch": "0015-dts.patch", "token": "qcom/vpu/vpu20_p1_gen2_s6.mbn", "was": "vpu.c"}]  # first of two patches
+    run("reset", "-q", "--hard", ours)
+    (tmp_path / "other.c").write_text("int unrelated;\n")
+    run("add", "."), run("commit", "-qm", "second patch of the same file")
+    second = run("rev-parse", "HEAD")
+    assert removed_uses(tmp_path, [old, new], {"0015-dts.patch:1": ours, "0015-dts.patch:2": second}, second) == [
+        {"patch": "0015-dts.patch", "token": "qcom/vpu/vpu20_p1_gen2_s6.mbn", "was": "vpu.c"}]  # only the first one adds it
+    run("reset", "-q", "--hard", ours)
     drv.write_text(drv.read_text().replace("};", '\t"qcom/vpu/vpu20_p1_gen2_s6.mbn",\n};'))
     run("commit", "-qam", "reapply gen2")
     back = run("rev-parse", "HEAD")
@@ -151,3 +156,25 @@ def test_a_longer_name_does_not_hide_a_removed_one(tmp_path):
     ours = run("rev-parse", "HEAD")
     assert removed_uses(tmp_path, [old, new], {"0001-use.patch": ours}, ours) == [
         {"patch": "0001-use.patch", "token": "iris_detect_gen2", "was": "core.c"}]
+
+
+def test_a_longer_quoted_name_does_not_hide_a_removed_one(tmp_path):
+    import subprocess
+
+    from qlp.release import removed_uses
+
+    run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp_path, check=True,  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+    run("init", "-q")
+    drv, dts = tmp_path / "fw.c", tmp_path / "board.dts"
+    drv.write_text('const char *fw = "firmware_gen2";\n')
+    run("add", "."), run("commit", "-qm", "base")
+    old = run("rev-parse", "HEAD")
+    drv.write_text('const char *fw = "firmware_gen2-v2";\n')
+    run("commit", "-qam", "rename")
+    new = run("rev-parse", "HEAD")
+    dts.write_text('firmware-name = "firmware_gen2";\n')
+    run("add", "."), run("commit", "-qm", "dts")
+    ours = run("rev-parse", "HEAD")
+    assert removed_uses(tmp_path, [old, new], {"0001-dts.patch": ours}, ours) == [
+        {"patch": "0001-dts.patch", "token": "firmware_gen2", "was": "fw.c"}]

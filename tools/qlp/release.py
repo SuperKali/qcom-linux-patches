@@ -15,7 +15,8 @@ SKIP = re.compile(r"^(?:[-+]{3} |diff |index |@@)")
 
 
 def _tokens(line: str) -> set[str]:
-    strings = set(STRING.findall(line))
+    """Quoted strings, kept with their quotes, and identifiers with an underscore or a digit."""
+    strings = {f'"{s}"' for s in STRING.findall(line)}
     code = STRING.sub("", line.split("/*")[0].split("//")[0])
     return strings | {t for t in IDENT.findall(code) if "_" in t or any(ch.isdigit() for ch in t)}
 
@@ -54,9 +55,9 @@ def _added_by(work: Path, sha: str) -> dict[str, set[str]]:
 
 
 def _files_with(work: Path, rev: str, token: str) -> set[str]:
-    """Files at rev with the token as a whole word, or as a whole quoted string when it has other characters."""
-    word = all(ch.isalnum() or ch == "_" for ch in token)
-    hits = git("grep", "-l", "-F", *(["-w", "-e", token] if word else ["-e", f'"{token}"']), rev, "--", cwd=work, check=False)
+    """Files at rev with the token: a quoted string exactly, quotes included, an identifier as a whole word."""
+    hits = git("grep", "-l", "-F", *(["-e", token] if token.startswith('"') else ["-w", "-e", token]), rev, "--",
+               cwd=work, check=False)
     return {h.split(":", 1)[1] for h in hits.splitlines() if ":" in h}
 
 
@@ -84,4 +85,5 @@ def removed_uses(work: Path, span: list[str], series: dict[str, str], tip: str) 
         left = _files_with(work, tip, t)
         if left and left <= files and gone[t] not in left:  # still used, only where we added it, and not given back
             broken.add(t)
-    return [{"patch": patch, "token": t, "was": gone[t]} for patch, tokens in ours.items() for t in sorted(tokens) if t in broken]
+    return [{"patch": patch, "token": t.strip('"'), "was": gone[t]}
+            for patch, tokens in ours.items() for t in sorted(tokens) if t in broken]
