@@ -497,19 +497,49 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
                        "|:--|--:|--:|--:|:--|\n" + "\n".join("| " + " | ".join(r) + " |" for r in plain) + "\n")
 
 
-def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN, check_build: bool = True) -> TrackResult:
-    fam = load_family(family)
-    tconf = fam["targets"][target]
-    source = next((s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir")), None)
-    rng = None
-    lock = load_lock(family)["targets"][target]
-    ensure_cache()
-    if source is None:
-        bumps = [s for s in tconf["sources"] if s["kind"] == "base-bump" and s.get("branch_pattern")]
-        if not bumps:
-            raise NoSource(f"{family}/{target} has no vendor-branch or patch-dir source to track")
-        return vendor_base(family, target, bumps[0], lock)
+@dataclass
+class Run:
+    """What the phases of one track() run hand to each other."""
+    family: str
+    target: str
+    fam: dict
+    tconf: dict
+    source: dict
+    lock: dict
+    dry_run: bool
+    limit: int
+    check_build: bool
+    rng: object = None
+    vbase: str = ""
+    vtip: str = ""
+    branch: str = ""
+    merges: list = field(default_factory=list)
+    shas: list = field(default_factory=list)
+    res: TrackResult | None = None
+    base_sha: str = ""
+    work: Path | None = None
+    series: str = ""
+    applied: object = None  # the series as apply_series left it
+    float_base: bool = False
+    tip: str = ""
+    refresh_from: str | None = None
+    ours: dict = field(default_factory=dict)
+    chain: list = field(default_factory=list)
+    config: dict = field(default_factory=dict)
+    rules: list = field(default_factory=list)
+    archive_dir: Path | None = None
+    lock_updates: dict = field(default_factory=dict)
+    overlay_data: dict = field(default_factory=dict)
+    cfg: object = None
+    prof: str = ""
+    picks: list = field(default_factory=list)  # (candidate, local sha) pairs that survived build and review
 
+
+def _discover(run: Run) -> None:
+    """The commits to look at: a patch folder applied on its release, or the newest vendor branch."""
+    family = run.family
+    source = run.source
+    rng = None
     if source["kind"] == "patch-dir":
         with log.group(f"Apply the {source['id']} patch folder on the release it targets"):
             rng = patchdir.build(source, family)
@@ -532,11 +562,21 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             merges = git("-C", str(KERNEL_GIT), "rev-list", "--merges", f"{vbase}..{vtip}").splitlines()
             shas = git("-C", str(KERNEL_GIT), "rev-list", "--reverse", "--no-merges", "--topo-order", f"{vbase}..{vtip}").splitlines()
             log.ok(f"{len(shas)} commits to look at, {len(merges)} merges")
+    run.rng = rng
+    run.vbase = vbase
+    run.vtip = vtip
+    run.branch = branch
+    run.merges = merges
+    run.shas = shas
 
-    res = TrackResult(family, target, source["id"], source["repo"], branch, vtip, lock["KERNELBRANCH"],
-                      merges=[m[:12] for m in merges])
-    for m in merges:
-        log.warn(f"merge {m[:12]} in {branch}: changes made inside merges are not tracked", title=f"{family}/{target}")
+
+def _watch_versions(run: Run) -> None:
+    """Versions moving under the fixed patterns of family.yaml become problems or notes."""
+    res = run.res
+    lock = run.lock
+    source = run.source
+    branch = run.branch
+    rng = run.rng
     try:  # versions moving under the fixed patterns of family.yaml
         probs, notes = watch.stable(lock["KERNELBRANCH"])
         probs += watch.vendor(source, branch) if source["kind"] == "vendor-branch" else []
@@ -549,6 +589,12 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     except Exception as e:
         _problem(res, f"the version check failed: {log.redact(str(e))[:200]}")
 
+
+def _build_series(run: Run) -> None:
+    """Our series on its base, one commit per patch, and what the board builds from it."""
+    family = run.family
+    target = run.target
+    lock = run.lock
     with log.group(f"Build our series on {lock['KERNELBRANCH']}"):
         base_sha = fetch_base(lock.get("KERNELSOURCE"), lock["KERNELBRANCH"])
         work = worktree(f"track-{family}-{target}", base_sha)
@@ -594,7 +640,31 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         config = full_config(family, target, work)
         log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, "
                  f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
+    run.base_sha = base_sha
+    run.work = work
+    run.series = series
+    run.applied = applied
+    run.float_base = float_base
+    run.tip = tip
+    run.refresh_from = refresh_from
+    run.ours = ours
+    run.chain = chain
+    run.config = config
 
+
+def _prepare_bump(run: Run) -> None:
+    """A newer release or a refreshed floating branch: the bump plan for its pull request."""
+    family = run.family
+    target = run.target
+    res = run.res
+    lock = run.lock
+    applied = run.applied
+    float_base = run.float_base
+    refresh_from = run.refresh_from
+    tip = run.tip
+    base_sha = run.base_sha
+    series = run.series
+    work = run.work
     try:  # a pinned tag moves to the newest release, a floating branch gets its patches refreshed: one pull request
         kb, newer = lock["KERNELBRANCH"], bump.newest(lock["KERNELBRANCH"])
         fuzz = any("needs_rebase" in t for t in applied.problems.values())
@@ -613,6 +683,19 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     except Exception as e:
         _problem(res, f"the bump preparation failed: {log.redact(str(e))[:200]}")
 
+
+def _sort_candidates(run: Run) -> None:
+    """Every new commit gets a status from the cheap filters: carried, ignored, skipped or assess."""
+    family = run.family
+    target = run.target
+    res = run.res
+    rng = run.rng
+    shas = run.shas
+    source = run.source
+    ours = run.ours
+    config = run.config
+    work = run.work
+    chain = run.chain
     rules = load_decisions(family, target)
     archive_dir = target_dir(family, target) / "archive"
     with log.group("Sort the candidates"):
@@ -671,7 +754,20 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 c.status, c.reason = ("skipped", why) if verdict == "skip" else ("assess", c.evidence)
         counts = {s: len(res.by(s)) for s in ("carried", "ignored", "skipped", "assess")}
         log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
+    run.rules = rules
+    run.archive_dir = archive_dir
 
+
+def _extra_sources(run: Run) -> None:
+    """Overlays and followed files from the file-tree sources, each one a candidate."""
+    family = run.family
+    target = run.target
+    res = run.res
+    tconf = run.tconf
+    rules = run.rules
+    work = run.work
+    series = run.series
+    check_build = run.check_build
     lock_updates: dict[str, dict] = {}
     overlay_data: dict[str, str] = {}
     for ft in [s for s in tconf["sources"] if s["kind"] == "file-tree" and not s.get("target")]:
@@ -720,7 +816,16 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             if ign:
                 c.status, c.reason = "ignored", ign
             res.candidates.append(c)
+    run.lock_updates = lock_updates
+    run.overlay_data = overlay_data
 
+
+def _mainline_fixes(run: Run) -> None:
+    """Mainline fixes for patches we carry come first, a fix for code we ship needs no assessment."""
+    family = run.family
+    target = run.target
+    res = run.res
+    lock = run.lock
     try:  # mainline fixes for patches we carry come first, a fix for code we ship needs no assessment
         known = {norm_subject(c.subject) for c in res.candidates}
         mm = lock.get("KERNEL_MAJOR_MINOR") or ".".join(map(str, watch.base_version(lock["KERNELBRANCH"])[:2]))
@@ -747,6 +852,13 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     except Exception as e:
         _problem(res, f"the mainline fixes scan failed: {log.redact(str(e))[:200]}")
 
+
+def _maintainer_decisions(run: Run) -> None:
+    """/skip and /take comments and the recorded decisions override the filters."""
+    family = run.family
+    target = run.target
+    res = run.res
+    dry_run = run.dry_run
     try:  # /skip and /take comments on the bot PR
         cmds = commands.read(family, target)
     except Exception as e:
@@ -765,6 +877,16 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             elif c.status in ("assess", "maybe", "skipped") and _ignored(c, target, take):
                 c.status, c.reason = "picked", f"taken by the maintainer: {_ignored(c, target, take)}"
 
+
+def _assess_candidates(run: Run) -> None:
+    """The AI decides what the filters could not."""
+    family = run.family
+    target = run.target
+    res = run.res
+    lock = run.lock
+    chain = run.chain
+    source = run.source
+    work = run.work
     cfg = ai_config()
     if cfg.mode == "ci" and not cfg.api_key:
         _problem(res, f"the AI key {cfg.api_key_env} is not set, nothing was assessed or reviewed")
@@ -798,8 +920,27 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             c.status, c.reason = ("maybe" if a["decision"] == "maybe" else "skipped"), a["reason"]
     counts = {s: len(res.by(s)) for s in ("picked", "maybe", "skipped", "pending")}
     log.ok(", ".join(f"{v} {k}" for k, v in counts.items()))
+    run.cfg = cfg
+    run.prof = prof
 
-    archive = target_dir(family, target) / "archive"
+
+def _pick_build_review(run: Run) -> list:
+    """Cherry-pick, build and review the picks until they settle. Returns (candidate, local sha) pairs."""
+    family = run.family
+    target = run.target
+    res = run.res
+    work = run.work
+    series = run.series
+    limit = run.limit
+    rng = run.rng
+    check_build = run.check_build
+    config = run.config
+    chain = run.chain
+    cfg = run.cfg
+    lock = run.lock
+    prof = run.prof
+    vbase = run.vbase
+    vtip = run.vtip
     queue = [c for c in res.by("picked") if not c.overlay and not c.kconfig]
     dtbs = [b["dtb"] for b in boards_of(family, target)]
     applied: list = []
@@ -849,7 +990,30 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             c.status, c.reason, c.review = "conflict", f"still unstable after {ROUNDS} rounds of exclusions", {}
         _problem(res, f"the picks never settled after {ROUNDS} build and review rounds, nothing proposed")
         applied = []
+    return applied
 
+
+def _finish(run: Run) -> None:
+    """Explain differing copies, name and export the picks, split them into pull requests and write the files."""
+    family = run.family
+    target = run.target
+    res = run.res
+    cfg = run.cfg
+    tconf = run.tconf
+    work = run.work
+    series = run.series
+    archive_dir = run.archive_dir
+    lock = run.lock
+    vbase = run.vbase
+    vtip = run.vtip
+    dry_run = run.dry_run
+    source = run.source
+    base_sha = run.base_sha
+    fam = run.fam
+    lock_updates = run.lock_updates
+    overlay_data = run.overlay_data
+    applied = run.picks
+    archive = target_dir(family, target) / "archive"
     explain_differences(res, cfg, tconf, work, series, archive_dir, family, target, lock, f"{vbase}..{vtip}")
     _config_picks(res, work, family, target, dry_run)
 
@@ -879,6 +1043,37 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             path = filetree.save_lock(family, {**flock, **merged_lock})
             res.extra_files.append(str(path.relative_to(REPO_ROOT)))
             log.ok(f"{path.name} updated")
+
+
+def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_RUN, check_build: bool = True) -> TrackResult:
+    fam = load_family(family)
+    tconf = fam["targets"][target]
+    source = next((s for s in tconf["sources"] if s["kind"] in ("vendor-branch", "patch-dir")), None)
+    lock = load_lock(family)["targets"][target]
+    ensure_cache()
+    if source is None:
+        bumps = [s for s in tconf["sources"] if s["kind"] == "base-bump" and s.get("branch_pattern")]
+        if not bumps:
+            raise NoSource(f"{family}/{target} has no vendor-branch or patch-dir source to track")
+        return vendor_base(family, target, bumps[0], lock)
+
+    run = Run(family, target, fam, tconf, source, lock, dry_run, limit, check_build)
+    _discover(run)
+    res = TrackResult(family, target, source["id"], source["repo"], run.branch, run.vtip, lock["KERNELBRANCH"],
+                      merges=[m[:12] for m in run.merges])
+    for m in run.merges:
+        log.warn(f"merge {m[:12]} in {run.branch}: changes made inside merges are not tracked", title=f"{family}/{target}")
+    run.res = res
+    _watch_versions(run)
+    _build_series(run)
+    _prepare_bump(run)
+    _sort_candidates(run)
+    _extra_sources(run)
+    _mainline_fixes(run)
+    _maintainer_decisions(run)
+    _assess_candidates(run)
+    run.picks = _pick_build_review(run)
+    _finish(run)
     return res
 
 
