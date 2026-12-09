@@ -91,6 +91,7 @@ class BumpPlan:
     commits: dict[str, str] = field(default_factory=dict)      # refreshed or rebased file -> its commit in the bump tree
     span: list[str] = field(default_factory=list)              # old and new base commits, for the release diff
     tip: str = ""                                               # last commit of the rebuilt series
+    series: dict[str, str] = field(default_factory=dict)      # every applied file -> its commit in the bump tree
     review: dict[str, dict] = field(default_factory=dict)      # file -> AI review of the refreshed or rebased patch
 
     def summary(self) -> str:
@@ -258,7 +259,14 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         plan.manual[file] = why
         _clean(wt)
 
-    apply_series(family, target, wt, archive, after_each=each)
+    def tracked(name: str, patch) -> None:
+        before = _git(wt, "rev-parse", "HEAD").stdout.strip()
+        each(name, patch)
+        after = _git(wt, "rev-parse", "HEAD").stdout.strip()
+        if after != before:
+            plan.series[name.split(":")[0]] = after
+
+    apply_series(family, target, wt, archive, after_each=tracked)
     plan.tip = _git(wt, "rev-parse", "HEAD").stdout.strip()
     log.info(f"bump: {plan.summary()}")
     return plan

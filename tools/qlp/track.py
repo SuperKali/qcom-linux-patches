@@ -26,6 +26,7 @@ import yaml
 from . import ailog, build, evidence, log, relevance
 from .ai.config import load_config as ai_config
 from .assess import assess
+from .release import removed_uses
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
 from . import bump, commands, compare, describe, fixes, filetree, groups, kconfig, overlays, patchdir, watch
@@ -265,7 +266,7 @@ def _bump_plan(family: str, target: str, job: tuple, old: dict[str, str], kept: 
     book = memo.Memo(REPO_ROOT / ".cache" / "ai")
     hit = book.get("bump", k)
     # the review reads the plan's commits, a plan without them or whose commits are gone is made again
-    if hit and hit.get("tip") and _has(hit["tip"]):
+    if hit and hit.get("tip") and "series" in hit and _has(hit["tip"]):
         log.ok("same release, archive and pull request as a previous run, its plan is reused")
         return bump.BumpPlan(**hit)
     plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe, kept, gone)
@@ -1020,12 +1021,16 @@ def _review_bump(run: Run) -> None:
     """Our patches the bump refreshed or rebased get the same AI review as a backport, with the release changes
     to the files they touch, since a rebase can apply cleanly and still miss what the release changed around it."""
     b, cfg = (run.res.bump if run.res else None) or {}, run.cfg
-    if not b.get("commits") or not b.get("tip") or cfg is None:
+    if not b.get("tip"):
         return
     try:
-        _review_bump_patches(run, b, cfg)
+        if b.get("series") and b.get("span"):
+            work = worktree(f"bump-{run.family}-{run.target}", b["tip"])
+            b["removed"] = removed_uses(work, b["span"], b["series"], b["tip"])
+        if b.get("commits") and cfg is not None:
+            _review_bump_patches(run, b, cfg)
     except Exception as e:  # the bump stays proposed without a review, the status issue says why
-        _problem(run.res, f"the AI review of the bump stopped: {log.redact(str(e))[:300]}")
+        _problem(run.res, f"the checks of the bump stopped: {log.redact(str(e))[:300]}")
 
 
 def _review_bump_patches(run: Run, b: dict, cfg) -> None:

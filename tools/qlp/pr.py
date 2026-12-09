@@ -408,6 +408,13 @@ def bump_body(res: dict, log_url: str | None) -> str:
         out += ["", "| Rebased | How | Confidence | Notes |", "|:--|:--|:--|:--|"]
         out += [r.get("row") or f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(' '.join(r['notes'])) or '-'} |"
                 for f, r in b["resolved"].items()]
+    gone: dict[str, list[str]] = {}
+    for r in b.get("removed") or []:
+        gone.setdefault(r["patch"], []).append(f"`{_esc(r['token'])}` (was in `{r['was']}`)")
+    if gone:
+        out += ["", f"{new} removed what {'this patch still uses' if len(gone) == 1 else 'these patches still use'}. "
+                f"{'It applies' if len(gone) == 1 else 'They apply'} cleanly but may not work any more:", ""]
+        out += [f"- `{f}`: {', '.join(items)}" for f, items in gone.items()]
     flagged = {f: r for f, r in (b.get("review") or {}).items() if r["verdict"] != "ok"}
     if b.get("review"):
         good = len(b["review"]) - len(flagged)
@@ -430,7 +437,7 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
     from .importer import BASE_NAME, load_base
 
     fam, tgt, b = res["family"], res["target"], res.get("bump") or {}
-    if not b or not (b["drop"] or b["refresh"] or b["resolved"] or b["manual"]):
+    if not b or not (b["drop"] or b["refresh"] or b["resolved"] or b["manual"] or b.get("removed")):
         if existing:
             _close(existing["number"], "Already on the newest release.")
         return ""
@@ -477,7 +484,7 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
         return _held(branch, existing, who, proposal, f"the series rebuilt for {new}")
     changed = result == "pushed"
     flagged = any(r["verdict"] != "ok" for r in (b.get("review") or {}).values())
-    states = {"needs-human"} if b["manual"] or flagged else set()
+    states = {"needs-human"} if b["manual"] or flagged or b.get("removed") else set()
     if any(r["how"] == "AI" or "| AI |" in r.get("row", "") for r in b["resolved"].values()):
         states.add("ai-resolved")
     labels = labels_for("bump", fam, tgt, {"stable"}, states)
