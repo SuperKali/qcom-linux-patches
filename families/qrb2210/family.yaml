@@ -1,6 +1,9 @@
 # Qualcomm QRB2210
 family: qrb2210
 
+# GitHub logins that review this family here: code owners, mentioned by the status issue
+owners: [SuperKali]
+
 armbian:
   family_conf: config/sources/families/qrb2210.conf
 

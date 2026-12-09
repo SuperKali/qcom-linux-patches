@@ -1,6 +1,7 @@
 import subprocess as sp
 
 from qlp import pr
+from qlp.publish import branches
 
 
 def _git(cwd, *a):
@@ -24,11 +25,11 @@ def test_bot_branch_starts_from_main_as_it_is_now(tmp_path, monkeypatch):
     patch = work / "families" / "f" / "0001-x.patch"
     patch.parent.mkdir(parents=True)
     patch.write_text("patch\n")
-    monkeypatch.setattr(pr, "REPO_ROOT", work)
+    monkeypatch.setattr(branches, "REPO_ROOT", work)
     monkeypatch.setenv("CI", "true")
     saved = pr._snapshot([patch])
-    pr._git("fetch", "-q", str(origin), "+refs/heads/main:refs/remotes/origin/main")
-    pr._from_main("bot/f-edge", str(origin), saved)
+    branches.fetch_main(str(origin))
+    branches.start("bot/f-edge", saved)
     assert (work / "track.yml").read_text() == "v2\n" and patch.read_text() == "patch\n"
     assert _git(work, "rev-parse", "HEAD") == _git(work, "rev-parse", "refs/remotes/origin/main")
 
@@ -69,11 +70,14 @@ def test_closing_a_pr_without_merging_skips_its_patches():
     from qlp import commands
 
     body = "x\n<!-- qlp-group fix-iris-222222 refs=bbbbbbbbbbbb,0501-foo.patch -->\n"
-    pr_ = {"number": 7, "state": "closed", "merged_at": None, "labels": [], "body": body, "head": {"ref": "bot/f-edge/fix-iris"}}
+    pr_ = {"number": 7, "state": "closed", "merged_at": None, "labels": [], "body": body, "head": {"ref": "bot/f-edge/fix-iris"},
+           "user": {"type": "Bot"}}
     assert [c["ref"] for c in commands.rejected(pr_)] == ["bbbbbbbbbbbb", "0501-foo.patch"]
     assert commands.rejected({**pr_, "merged_at": "2026-12-08"}) == []
     assert commands.rejected({**pr_, "labels": [{"name": "superseded"}]}) == []
-    others = [{"head": {"ref": "bot/f-vendor/x"}}, {"head": {"ref": "bot/f-edge"}}, pr_]
+    bot = {"type": "Bot"}
+    others = [{"head": {"ref": "bot/f-vendor/x"}, "user": bot}, {"head": {"ref": "bot/f-edge"}, "user": bot}, pr_,
+              {"head": {"ref": "bot/f-edge/fake"}, "user": {"type": "User"}}]
     assert len(commands.ours(others, "f", "edge")) == 2
 
 
@@ -156,3 +160,91 @@ def test_a_reused_rebase_keeps_its_row_and_a_fix_by_hand_names_its_author(monkey
         seen["body"] = pr.bump_body(res, None)
     assert "| `0018-x.patch` | AI | high | kept the new error paths |" in seen["body"]
     assert "| `0046-y.patch` | by hand | - | pushed to this branch by SuperKali |" in seen["body"]
+
+
+def test_a_pull_request_closes_only_when_its_patches_are_settled():
+    pr_body = "<!-- qlp-group series-x-111111 refs=aaaaaaaaaaaa,bbbbbbbbbbbb -->"
+    res = lambda a, b: {"candidates": [{"sha": "a" * 40, "status": a}, {"sha": "b" * 40, "status": b}]}  # noqa: E731
+    assert pr.close_reason({"body": pr_body}, res("pending", "carried")) is None
+    assert pr.close_reason({"body": pr_body}, res("conflict", "picked")) is None
+    assert pr.close_reason({"body": pr_body}, res("carried", "carried")) == "Landed on main."
+    assert pr.close_reason({"body": pr_body}, res("skipped", "ignored")).startswith("Its patches are skipped")
+    assert pr.close_reason({"body": pr_body}, {"candidates": []}) == "Upstream no longer has these commits."
+    assert pr.close_reason({"body": pr_body}, res("picked", "carried")) == "Its patches moved to another pull request."
+    assert pr.close_reason({"body": "no marker"}, res("carried", "carried")) is None
+
+
+def test_the_bot_rewrites_only_its_block_of_the_text():
+    from qlp.publish import bodies
+    first = bodies.merge(None, "bot text v1", {"title": "t", "labels": ["bot"], "draft": False, "proposal": "p1"})
+    edited = "My note above.\n\n" + first + "\nMy note below.\n"
+    again = bodies.merge(edited, "bot text v2", {"title": "t", "labels": ["bot"], "draft": False, "proposal": "p2"})
+    assert again.startswith("My note above.") and again.rstrip().endswith("My note below.")
+    assert "bot text v2" in again and "bot text v1" not in again
+    assert bodies.state_of(again)["proposal"] == "p2"
+    assert bodies.state_of(bodies.with_state(again, proposal="p3"))["proposal"] == "p3"
+    assert bodies.merge("old text without markers", "new", {}).startswith(bodies.BEGIN)
+
+
+def test_a_branch_with_a_commit_from_a_person_is_never_pushed_over(tmp_path, monkeypatch):
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    (work / "a.txt").write_text("main\n")
+    _git(work, "add", "."), _git(work, "commit", "-qm", "main"), _git(work, "push", "-q", "origin", "HEAD:main")
+    bot = ["-c", "user.name=qlp[bot]", "-c", "user.email=b@b"]
+    _git(work, "switch", "-qc", "bot/f-edge/x")
+    (work / "a.txt").write_text("bot v1\n")
+    sp.run(["git", *bot, "commit", "-qam", "bot v1"], cwd=work, check=True)
+    (work / "b.txt").write_text("fix\n")
+    sp.run(["git", "-c", "user.name=Someone", "-c", "user.email=s@s", "add", "b.txt"], cwd=work, check=True)
+    sp.run(["git", "-c", "user.name=Someone", "-c", "user.email=s@s", "commit", "-qm", "fix"], cwd=work, check=True)
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/bot/f-edge/x")
+    pushed = _git(work, "rev-parse", "HEAD")
+    _git(work, "switch", "-q", "main")
+    monkeypatch.setattr(branches, "REPO_ROOT", work)
+    monkeypatch.setenv("CI", "true")
+    branches.fetch_main(str(origin))
+    branches.start("bot/f-edge/x", {})
+    (work / "a.txt").write_text("bot v2\n")
+    sp.run(["git", *bot, "commit", "-qam", "bot v2"], cwd=work, check=True)
+    assert branches.push("bot/f-edge/x", str(origin), True) == ("held", ["Someone"])
+    assert _git(tmp_path, "--git-dir", str(origin), "rev-parse", "refs/heads/bot/f-edge/x") == pushed
+
+
+def test_a_bot_branch_is_pushed_only_when_its_proposal_changes(tmp_path, monkeypatch):
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    (work / "a.txt").write_text("main\n")
+    _git(work, "add", "."), _git(work, "commit", "-qm", "main"), _git(work, "push", "-q", "origin", "HEAD:main")
+    monkeypatch.setattr(branches, "REPO_ROOT", work)
+    monkeypatch.setenv("CI", "true")
+    bot = ["-c", "user.name=qlp[bot]", "-c", "user.email=b@b"]
+    branches.fetch_main(str(origin))
+    for expect in ("pushed", "same"):
+        branches.start("bot/f-edge/y", {work / "a.txt": b"bot\n"})
+        sp.run(["git", *bot, "commit", "-qam", "bot"], cwd=work, check=True)
+        assert branches.push("bot/f-edge/y", str(origin), True)[0] == expect
+
+
+def test_only_an_owner_closing_a_pull_request_skips_its_patches(monkeypatch):
+    from qlp import commands
+    body = "<!-- qlp-group fix-x-1 refs=aaaaaaaaaaaa -->"
+    closed = {"number": 9, "state": "closed", "merged_at": None, "labels": [], "body": body,
+              "head": {"ref": "bot/f-edge/fix-x"}, "user": {"type": "Bot"}}
+    closer = {"login": "someone"}
+
+    def api(path):
+        if "/pulls?" in path:
+            return [closed]
+        if path.endswith("/comments?per_page=100"):
+            return []
+        return {"closed_by": closer}
+
+    monkeypatch.setattr(commands, "_api", api)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_REPOSITORY_OWNER", "Owner")
+    assert commands.read("f", "edge") == []
+    closer["login"] = "owner"
+    assert [c["ref"] for c in commands.read("f", "edge")] == ["aaaaaaaaaaaa"]

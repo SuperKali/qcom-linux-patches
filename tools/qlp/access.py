@@ -16,7 +16,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from .layout import FAMILIES_DIR
+from . import log
+from .layout import FAMILIES_DIR, REPO_ROOT
 
 KORG = "https://git.kernel.org/pub/scm/linux/kernel/git"
 GIT_CHANNELS = [
@@ -135,3 +136,36 @@ Areas with none: {", ".join(missing) or "none"}.
 
 Run `./qlp access-check --out docs/access.md` to refresh this page.
 """
+
+
+def _results(text: str) -> list[tuple[str, ...]]:
+    """Area, channel and result of each row, the parts that change the meaning of the report."""
+    rows = [[c.strip() for c in line.split("|")] for line in text.splitlines() if line.startswith("|")]
+    return [(r[1], r[2], r[4]) for r in rows if len(r) > 6 and r[1] not in ("Area",) and not r[1].startswith(":--")]
+
+
+def publish(report: Path, push_url: str, log_url: str | None) -> str:
+    """A pull request with the new report when a channel changed its result. The run writes the report first."""
+    from .pr import SOB, _held, _open_branch, _publish
+    from .publish import branches
+
+    branch, rel = "bot/access-report", str(report.relative_to(REPO_ROOT))
+    new = report.read_text()
+    branches.fetch_main(push_url)
+    old = subprocess.run(["git", "show", f"{branches.MAIN}:{rel}"], cwd=REPO_ROOT, capture_output=True, text=True)
+    if old.returncode == 0 and _results(old.stdout) == _results(new):
+        log.ok("channel results unchanged, nothing to propose")
+        return ""
+    subprocess.run(["git", "checkout", "-q", "--", rel], cwd=REPO_ROOT)
+    branches.start(branch, {report: new.encode()})
+    branches.git("add", rel)
+    branches.git("commit", "-q", "-m", "docs: refresh the upstream access report",
+                 "-m", "Weekly probe of the git, lore and API channels the tracker reads from.", "--trailer", SOB)
+    existing = _open_branch(branch)
+    proposal = branches.proposal()
+    result, who = branches.push(branch, push_url, bool(existing))
+    if result == "held":
+        return _held(branch, existing, who, proposal, "a newer probe")
+    text = "Weekly probe of the channels the tracker uses for kernel trees and mailing lists. The results are in `docs/access.md`."
+    text += f"\n\nFull log: {log_url}" if log_url else ""
+    return _publish(branch, "docs: refresh the upstream access report", text, ["bot"], existing, result == "pushed", proposal=proposal)

@@ -1,7 +1,7 @@
 """One status issue per family and target: what the last run did and what needs a human.
 
 The issue stays open while something needs attention and closes itself when a run comes back clean.
-The repository owner is mentioned only when the set of problems changes, so a known problem does not
+The family owners are mentioned only when the set of problems changes, so a known problem does not
 notify again every night.
 """
 
@@ -15,6 +15,7 @@ import re
 import subprocess
 
 from . import log
+from .commands import owners
 from .layout import REPO_ROOT
 
 LABEL = ("status", "0e8a16", "Health of the nightly runs, one issue per family and target")
@@ -126,7 +127,7 @@ def update(res: dict, log_url: str | None, prs: list[str]) -> None:
     run_url = f"{server}/{repo}/actions/runs/{run}" if server and repo and run else None
     text = render(res, log_url, run_url, prs)
     attention = bool(problems_of(res) or any(c["status"] in ("conflict", "maybe") for c in res.get("candidates", [])))
-    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "")
+    mention = " ".join(f"@{o}" for o in owners(fam))
     _gh("label", "create", LABEL[0], "--color", LABEL[1], "--description", LABEL[2], "--force")
     found = json.loads(_gh("issue", "list", "--label", LABEL[0], "--state", "all", "--limit", "50",
                            "--json", "number,title,state,body") or "[]")
@@ -139,8 +140,8 @@ def update(res: dict, log_url: str | None, prs: list[str]) -> None:
             log.ok(f"{title}: all clear")
             return
         url = _gh("issue", "create", "--title", title, "--label", LABEL[0], "--body-file", str(body_file))
-        if owner:
-            _gh("issue", "comment", url, "--body", f"@{owner} the nightly run needs a look, see above.")
+        if mention:
+            _gh("issue", "comment", url, "--body", f"{mention} the nightly run needs a look, see above.")
         log.ok(f"opened {url}")
         return
     num = str(issue["number"])
@@ -150,7 +151,7 @@ def update(res: dict, log_url: str | None, prs: list[str]) -> None:
         if issue["state"] != "OPEN":
             _gh("issue", "reopen", num)
         if not old or old.group(1) != fingerprint(res):
-            lead = f"@{owner} " if owner else ""
+            lead = f"{mention} " if mention else ""
             _gh("issue", "comment", num, "--body", f"{lead}something changed in the last run, the issue text is up to date.")
         log.warn(f"{title}: needs a look (#{num})")
     elif issue["state"] == "OPEN":

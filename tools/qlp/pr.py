@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 
 from . import log, prose
+from .commands import GROUP
+from .publish import bodies, branches
 from .labels import definitions, labels_for
 from .layout import REPO_ROOT, target_dir
 
@@ -82,13 +84,8 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
 
 _hide = log.hide
 ROW = re.compile(r"^\| `([^`]+\.patch)` \|.*\|$", re.M)
-
-
-def _git(*args: str, env: dict | None = None) -> str:
-    r = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, env=env)
-    if r.returncode != 0:
-        raise RuntimeError(_hide(f"git {' '.join(args)}: {r.stderr.strip()}"))
-    return r.stdout.strip()
+_git = branches.git
+_staged = branches.staged
 
 
 def _snapshot(files: list[Path]) -> dict[Path, bytes]:
@@ -96,19 +93,7 @@ def _snapshot(files: list[Path]) -> dict[Path, bytes]:
 
 
 def _from_main(branch: str, push_url: str, write: dict[Path, bytes]) -> None:
-    """Start the bot branch from main as it is now, not from the commit this run checked out.
-
-    main may move during a long run. A branch built on the old commit differs from main in files the
-    bot must not touch, such as workflows, and GitHub refuses the push from an app without that permission.
-    """
-    if os.environ.get("CI") != "true":
-        raise RuntimeError("qlp pr resets the checkout to main and only runs in CI")
-    _git("reset", "-q", "--hard")
-    _git("clean", "-q", "-fd", "--", "families", "decisions")
-    _git("switch", "-q", "-C", branch, "refs/remotes/origin/main")
-    for f, data in write.items():
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(data)
+    branches.start(branch, write)
 
 
 def _gh(*args: str) -> str:
@@ -169,9 +154,20 @@ def groups_of(res: dict) -> list[dict]:
 
 
 def _open(fam: str, tgt: str) -> dict[str, dict]:
-    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,labels,isDraft,body") or "[]")
+    """Open pull requests the bot opened for this target, by branch. A branch name alone is not enough: anyone can
+    open a pull request from a branch called bot/..."""
+    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json",
+                          "number,title,headRefName,labels,isDraft,body,author") or "[]")
     mine = f"bot/{fam}-{tgt}"
-    return {r["headRefName"]: r for r in rows if r["headRefName"] == mine or r["headRefName"].startswith(mine + "/")}
+    return {r["headRefName"]: r for r in rows if (r["headRefName"] == mine or r["headRefName"].startswith(mine + "/"))
+            and (r.get("author") or {}).get("is_bot")}
+
+
+def _open_branch(branch: str) -> dict | None:
+    """The open bot pull request of one branch, or None."""
+    rows = json.loads(_gh("pr", "list", "--head", branch, "--state", "open", "--json",
+                          "number,title,labels,isDraft,body,author") or "[]")
+    return next((r for r in rows if (r.get("author") or {}).get("is_bot")), None)
 
 
 _LABELS: set[str] = set()
@@ -227,8 +223,14 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     for branch, pr in open_now.items():
         if branch in wanted or branch in (prefix + "housekeeping", prefix + "bump"):
             continue
-        _close(pr["number"], "Nothing left to propose. It landed on main, upstream dropped it, or it moved to another pull request.")
-        log.ok(f"closed #{pr['number']}, {branch.removeprefix(prefix)} is no longer proposed")
+        why = close_reason(pr, res)
+        if why and branches.fetch(branch, push_url) and branches.people(branch):
+            why = None  # someone works on it, the decision is theirs
+        if why:
+            _close(pr["number"], why)
+            log.ok(f"closed #{pr['number']}, {branch.removeprefix(prefix)}: {why}")
+        else:
+            log.info(f"#{pr['number']} {branch.removeprefix(prefix)} is not in this run's groups, kept open")
     house = {f: saved[f] for f in extra if f in saved and f.name != "sources.lock.yaml"}
     url = _housekeeping(res, prefix + "housekeeping", house, open_now.get(prefix + "housekeeping"), push_url)
     if url:
@@ -238,37 +240,90 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     return urls
 
 
+WAITING = {"pending", "maybe", "conflict", "assess"}
+
+
+def close_reason(pr: dict, res: dict) -> str | None:
+    """Why a pull request this run did not produce can go, or None to keep it: its patches may only be waiting for
+    the AI, the run limit or a build, and closing it would lose the review."""
+    m = GROUP.search(pr.get("body") or "")
+    refs = [r for r in (m.group(1).split(",") if m else []) if r]
+    if not refs:
+        return None
+    cands = res.get("candidates", [])
+
+    def status(ref: str) -> str:
+        c = next((c for c in cands if c["sha"].startswith(ref) or ref in (c.get("upstream_file"), (c.get("overlay") or "").rsplit("/", 1)[-1])), None)
+        return c["status"] if c else "gone"
+
+    seen = [status(r) for r in refs]
+    if any(x in WAITING for x in seen):
+        return None
+    if all(x == "carried" for x in seen):
+        return "Landed on main."
+    if all(x in ("ignored", "skipped") for x in seen):
+        return "Its patches are skipped now, by a decision or by the assessment."
+    if all(x == "gone" for x in seen):
+        return "Upstream no longer has these commits."
+    if "picked" in seen:
+        return "Its patches moved to another pull request."
+    return "Nothing left to propose: part landed on main, the rest is skipped or gone upstream."
+
+
 def _push(branch: str, push_url: str, existing: dict | None) -> bool:
-    """Push when what the branch adds to main changed. A branch that is only behind main is left alone,
-    so a merge elsewhere does not restart the checks of every open pull request."""
-    remote = f"refs/remotes/origin/{branch}"
-    subprocess.run(["git", "fetch", "-q", push_url, f"+refs/heads/{branch}:{remote}"], cwd=REPO_ROOT, capture_output=True)
-    theirs = subprocess.run(["git", "diff", f"refs/remotes/origin/main...{remote}"], cwd=REPO_ROOT, capture_output=True, text=True)
-    ours = _git("diff", "refs/remotes/origin/main", "HEAD")
-    if existing and theirs.returncode == 0 and theirs.stdout.strip() == ours:
-        return False
-    log.info(f"pushing {branch} on main {_git('rev-parse', '--short', 'refs/remotes/origin/main')}")
-    _git("push", "-q", "--force", push_url, f"HEAD:refs/heads/{branch}")
-    return True
+    """True when the branch was pushed. For callers that do not handle a held branch themselves."""
+    return branches.push(branch, push_url, bool(existing))[0] == "pushed"
 
 
-def _publish(branch: str, title: str, text: str, labels: list[str], existing: dict | None, changed: bool, draft: bool = False) -> str:
-    fam_tgt = branch.split("/")[1]
-    body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{fam_tgt}-{branch.rsplit('/', 1)[-1]}.md"
-    body_file.write_text(text)
+def _held(branch: str, existing: dict | None, who: list[str], proposal: str, what: str) -> str:
+    """People committed to the branch: leave it, and say once per new proposal what the bot would change."""
+    if not existing:
+        log.info(f"{branch} has commits from {', '.join(who)} and no open pull request, left alone")
+        return ""
+    num, body = str(existing["number"]), existing.get("body") or ""
+    if bodies.state_of(body).get("proposal") != proposal:
+        _gh("pr", "comment", num, "--body", f"The bot has a newer version of this pull request: {what}. It leaves the branch "
+            f"alone because it carries commits from {', '.join(who)}. Rebase it on main and bring in what you need, or "
+            "close it and the next run opens a fresh one.")
+        _edit_body(num, bodies.with_state(body, proposal=proposal))
+        log.ok(f"#{num} held for {', '.join(who)}, told what changed")
+    else:
+        log.ok(f"#{num} held for {', '.join(who)}")
+    return f"#{num} {existing.get('title', '')}"
+
+
+def _edit_body(num: str, text: str) -> None:
+    f = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-body-{num}.md"
+    f.write_text(text)
+    _gh("pr", "edit", num, "--body-file", str(f))
+
+
+def _publish(branch: str, title: str, text: str, labels: list[str], existing: dict | None, changed: bool, draft: bool = False,
+             proposal: str = "") -> str:
+    """Create the pull request, or update the bot block of its text. A title or draft state a person changed stays,
+    and only labels the bot added itself are taken off."""
     for i in prose.lint(text):
         log.warn(f"PR body {branch}: {i}")
     _ensure(labels)
-    if existing:  # body and labels follow the run even when the patches did not change
-        num = str(existing["number"])
+    state = {"title": title, "labels": sorted(labels), "draft": draft, "proposal": proposal}
+    body_file = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pr-{branch.replace('/', '-')}.md"
+    if existing:
+        num, old = str(existing["number"]), existing.get("body") or ""
+        prev = bodies.state_of(old)
         have = {l["name"] for l in existing.get("labels", [])}
-        stale = [l for l in MANAGED & have if l not in labels]
-        _gh("pr", "edit", num, "--title", title, "--body-file", str(body_file),
-            *sum((["--add-label", l] for l in labels), []), *sum((["--remove-label", l] for l in stale), []))
-        if draft != bool(existing.get("isDraft")):
+        ours_before = set(prev["labels"]) if prev else MANAGED & have
+        add = [l for l in labels if l not in have and l not in ours_before]
+        stale = [l for l in ours_before & have if l not in labels]
+        body_file.write_text(bodies.merge(old, text, state))
+        args = ["--body-file", str(body_file)]
+        if not prev or existing.get("title") == prev.get("title"):
+            args += ["--title", title]
+        _gh("pr", "edit", num, *args, *sum((["--add-label", l] for l in add), []), *sum((["--remove-label", l] for l in stale), []))
+        if (not prev or prev.get("draft") != draft) and draft != bool(existing.get("isDraft")):
             _gh("pr", "ready", num, *(["--undo"] if draft else []))
-        log.ok(f"#{num} {'updated' if changed else 'body refreshed'}")
+        log.ok(f"#{num} {'updated' if changed else 'text refreshed'}")
         return f"#{num} {title}"
+    body_file.write_text(bodies.merge(None, text, state))
     url = _gh("pr", "create", "--head", branch, "--base", "main", "--title", title, "--body-file", str(body_file),
               *(["--draft"] if draft else []), *sum((["--label", l] for l in labels), []))
     log.ok(f"opened {url}")
@@ -307,7 +362,11 @@ def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: di
         if existing:
             _close(existing["number"], "Already on main.")
         return ""
-    changed = _push(branch, push_url, existing)
+    proposal = branches.proposal()
+    result, who = branches.push(branch, push_url, bool(existing))
+    if result == "held":
+        return _held(branch, existing, who, proposal, f"{_n(len(picks), 'patch', 'patches')} as of {res['branch']}")
+    changed = result == "pushed"
     states = set()
     if any(c.get("ai") for c in picks):
         states.add("ai-picked")
@@ -319,7 +378,7 @@ def _one(res: dict, g: dict, branch: str, write: dict[Path, bytes], existing: di
     kind = "overlay" if all(c.get("overlay") for c in picks) else "backport"
     labels = labels_for(kind, fam, tgt, {res["source"]}, states, risk or None)
     title = f"{fam}/{tgt}: {g['title']}"
-    return _publish(branch, title, body(res, g, log_url), labels, existing, changed)
+    return _publish(branch, title, body(res, g, log_url), labels, existing, changed, proposal=proposal)
 
 
 def bump_body(res: dict, log_url: str | None) -> str:
@@ -401,43 +460,37 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
         _git("add", str(path.relative_to(REPO_ROOT)))
         if _staged():
             _git("commit", "-q", "-m", f"families/{fam}: move {tgt} to {new}", "--trailer", SOB)
-    changed = _push(branch, push_url, existing)
+    proposal = branches.proposal()
+    result, who = branches.push(branch, push_url, bool(existing))
+    if result == "held":
+        return _held(branch, existing, who, proposal, f"the series rebuilt for {new}")
+    changed = result == "pushed"
     states = {"needs-human"} if b["manual"] else set()
     if any(r["how"] == "AI" or "| AI |" in r.get("row", "") for r in b["resolved"].values()):
         states.add("ai-resolved")
     labels = labels_for("bump", fam, tgt, {"stable"}, states)
     title = f"{fam}/{tgt}: refresh the patches for {new}" if b.get("kind") == "refresh" else f"{fam}/{tgt}: move to {new}"
     return _publish(branch, title, bump_body(res, log_url), labels, existing, changed,
-                    draft=bool(b["manual"]))
+                    draft=bool(b["manual"]), proposal=proposal)
 
 
 def _housekeeping(res: dict, branch: str, write: dict[Path, bytes], existing: dict | None, push_url: str) -> str:
-    """Decisions from comments and closed pull requests, and the README table, in a pull request of their own."""
+    """Decisions from comments and closed pull requests, in a pull request of their own."""
     fam, tgt = res["family"], res["target"]
-    from .docs import update_readme
-
     _from_main(branch, push_url, write)
-    commits = 0
     for f in write:
         _git("add", str(f.relative_to(REPO_ROOT)))
-        if _staged():
-            _git("commit", "-q", "-m", f"decisions/{fam}: record the maintainer decisions", "--trailer", SOB)
-            commits += 1
-    if update_readme():
-        _git("add", "README.md")
-        if _staged():
-            _git("commit", "-q", "-m", "README: refresh the board table", "--trailer", SOB)
-            commits += 1
-    if not commits:
+    if not _staged():
         if existing:
             _close(existing["number"], "Nothing left to record.")
         return ""
-    changed = _push(branch, push_url, existing)
-    text = (f"Records the `/skip` and `/take` comments and the pull requests closed without merging on {fam} {tgt}, plus the "
-            f"README board table when it changed. Edit `decisions/{fam}.yaml` here to change a decision.\n")
+    _git("commit", "-q", "-m", f"decisions/{fam}: record the maintainer decisions for {tgt}", "--trailer", SOB)
+    proposal = branches.proposal()
+    result, who = branches.push(branch, push_url, bool(existing))
+    if result == "held":
+        return _held(branch, existing, who, proposal, "new decisions")
+    text = (f"Records the `/skip` and `/take` comments and the pull requests closed without merging on {fam} {tgt}. "
+            f"To change a decision, edit `decisions/{fam}/{tgt}.yaml` on this branch: the bot leaves a branch alone "
+            "once a person has committed to it.\n")
     return _publish(branch, f"{fam}/{tgt}: record maintainer decisions", text,
-                    labels_for("housekeeping", fam, tgt, set()), existing, changed)
-
-
-def _staged() -> bool:
-    return subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=REPO_ROOT).returncode != 0
+                    labels_for("housekeeping", fam, tgt, set()), existing, result == "pushed", proposal=proposal)

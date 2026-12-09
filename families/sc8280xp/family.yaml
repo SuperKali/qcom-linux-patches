@@ -1,6 +1,9 @@
 # Qualcomm SC8280XP
 family: sc8280xp
 
+# GitHub logins that review this family here: code owners, mentioned by the status issue
+owners: [SuperKali]
+
 armbian:
   family_conf: config/sources/families/sc8280xp.conf
 

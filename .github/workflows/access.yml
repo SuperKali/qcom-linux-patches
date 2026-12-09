@@ -44,7 +44,7 @@ jobs:
         continue-on-error: true
         run: ./qlp paste "$QLP_LOG_FILE" --title "access check"
 
-      - name: Get a bot token
+      - name: Get a bot token  # minted after the probe, which runs b4 and talks to outside servers
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -57,41 +57,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SLUG: ${{ steps.app.outputs.app-slug }}
-          BRANCH: bot/access-report
-          LOG_URL: ${{ steps.log.outputs.url }}
         run: |
-          table() { awk -F'|' 'NF > 6 && $2 !~ /Area|:--/ { print $2 $3 $5 }' "$1"; }
-          git fetch -q origin +refs/heads/main:refs/remotes/origin/main
-          if git cat-file -e origin/main:docs/access.md 2>/dev/null; then
-            git show origin/main:docs/access.md > "$RUNNER_TEMP/old.md"
-            if [ "$(table "$RUNNER_TEMP/old.md")" = "$(table docs/access.md)" ]; then
-              echo "Results unchanged, nothing to propose."
-              exit 0
-            fi
-          fi
-
-          # start from main as it is now, a branch on the checked out commit may carry stale workflows
-          cp docs/access.md "$RUNNER_TEMP/access.md"
-          git reset -q --hard
-          git switch -q -C "$BRANCH" refs/remotes/origin/main
-          cp "$RUNNER_TEMP/access.md" docs/access.md
-
           uid=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
           git config user.name "${SLUG}[bot]"
           git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
-          git add docs/access.md
-          git commit -q -m "docs: refresh the upstream access report" \
-            -m "Weekly probe of the git, lore and API channels the tracker reads from." \
-            --trailer "Signed-off-by: SuperKali <hello@superkali.me>"
-          git push -fq "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
-
-          body="Weekly probe of the channels the tracker uses for kernel trees and mailing lists. The results are in docs/access.md. Merge it if they look right."
-          if [ -n "$LOG_URL" ]; then body="$body"$'\n\n'"Full log: $LOG_URL"; fi
-          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
-          if [ -n "$pr" ]; then
-            gh pr edit "$pr" --body "$body" >/dev/null
-            echo "Updated #$pr"
-          else
-            gh pr create --head "$BRANCH" --base main --title "docs: refresh the upstream access report" \
-              --body "$body" --label bot
-          fi
+          ./qlp access-report --log-url "${{ steps.log.outputs.url }}" \
+            --push-url "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"

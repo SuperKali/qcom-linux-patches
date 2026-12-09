@@ -1,6 +1,9 @@
 # Qualcomm SM8750 (Snapdragon 8 Elite)
 family: sm8750
 
+# GitHub logins that review this family here: code owners, mentioned by the status issue
+owners: [SuperKali]
+
 armbian:
   family_conf: config/sources/families/sm8750.conf
   patchdir_maintainers: [rpardini]

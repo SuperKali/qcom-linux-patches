@@ -6,8 +6,9 @@
 Closing a bot pull request without merging it skips every patch in it, the same as a /skip for each one.
 Pull requests the bot closed itself carry the superseded label and do not count.
 
-Only comments from the owner, members and collaborators count. The command becomes a rule in
-decisions/<family>.yaml, carried by the same PR, so it is kept once the PR is merged. The comment text is
+Only comments from the owner, members and collaborators count, and a closed pull request counts only when one of
+the family owners closed it. The command becomes a rule in decisions/<family>/<target>.yaml, carried by the
+housekeeping pull request, so it is kept once that is merged. The comment text is
 data: only the command word and the reference are read, and the reason is stored as plain text.
 """
 
@@ -38,8 +39,17 @@ def _api(path: str) -> list | dict:
 
 
 def ours(prs: list[dict], family: str, target: str) -> list[dict]:
+    """Pull requests the bot opened for this target: the branch name and a bot author, anyone can name a branch bot/..."""
     head = f"bot/{family}-{target}"
-    return [p for p in prs if p["head"]["ref"] == head or p["head"]["ref"].startswith(head + "/")]
+    return [p for p in prs if (p["head"]["ref"] == head or p["head"]["ref"].startswith(head + "/"))
+            and (p.get("user") or {}).get("type") == "Bot"]
+
+
+def owners(family: str) -> list[str]:
+    """GitHub logins that own a family here: owners in family.yaml, the repository owner when none are set."""
+    p = REPO_ROOT / "families" / family / "family.yaml"
+    data = (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
+    return data.get("owners") or [os.environ.get("GITHUB_REPOSITORY_OWNER") or "SuperKali"]
 
 
 def rejected(pr: dict) -> list[dict]:
@@ -59,8 +69,12 @@ def read(family: str, target: str) -> list[dict]:
     prs = ours(_api(f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100"), family, target)
     out = []
     recent = [p for p in prs if p["state"] == "open"] + [p for p in prs if p["state"] == "closed"][:20]
+    allowed = {o.lower() for o in owners(family)}
     for pr in recent:
-        out += rejected(pr)
+        skips = rejected(pr)
+        if skips:  # closing counts as a skip only from an owner, the bot or a passer-by do not decide for them
+            closer = ((_api(f"repos/{repo}/issues/{pr['number']}").get("closed_by") or {}).get("login") or "").lower()
+            out += skips if closer in allowed else []
         for c in _api(f"repos/{repo}/issues/{pr['number']}/comments?per_page=100"):
             if c.get("author_association") not in TRUSTED:
                 continue
@@ -70,12 +84,13 @@ def read(family: str, target: str) -> list[dict]:
     return out
 
 
-def decisions_path(family: str) -> Path:
-    return REPO_ROOT / "decisions" / f"{family}.yaml"
+def decisions_path(family: str, target: str) -> Path:
+    """One file per target, so the housekeeping pull requests of two targets never edit the same file."""
+    return REPO_ROOT / "decisions" / family / f"{target}.yaml"
 
 
-def load(family: str) -> dict:
-    p = decisions_path(family)
+def load(family: str, target: str) -> dict:
+    p = decisions_path(family, target)
     data = (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
     return {"ignore": data.get("ignore", []) or [], "take": data.get("take", []) or []}
 
@@ -91,7 +106,7 @@ def matches(rule: dict, c) -> bool:
 
 def apply(family: str, target: str, candidates: list, commands: list[dict]) -> bool:
     """Turn commands into rules for the candidates they name. Returns True when decisions/<family>.yaml changed."""
-    data = load(family)
+    data = load(family, target)
     changed = False
     for cmd in commands:
         ref = cmd["ref"]
@@ -113,8 +128,8 @@ def apply(family: str, target: str, candidates: list, commands: list[dict]) -> b
         changed = True
         log.info(f"/{cmd['action']} {ref} by {cmd['by']}: recorded")
     if changed:
-        p = decisions_path(family)
+        p = decisions_path(family, target)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"# Maintainer decisions for {family}. Written by qlp from /skip and /take comments, edit freely.\n"
+        p.write_text(f"# Maintainer decisions for {family}/{target}. Written by qlp from /skip and /take comments, edit freely.\n"
                      + yaml.safe_dump({k: v for k, v in data.items() if v}, sort_keys=False, allow_unicode=True))
     return changed
