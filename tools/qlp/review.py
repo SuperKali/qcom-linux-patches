@@ -1,14 +1,13 @@
-"""AI review of the backports that applied and built (task T7), cached by patch content.
+"""AI review of the backports that applied and built (task T7), kept in the memo by patch content.
 
 Two passes: every patch at the review effort, then the verdicts in review_recheck one by one at
-review_escalate. A second look that fails keeps the first verdict, and is asked again after a week.
-A quick verdict after a reply cut at the limit is not cached here, so every run tries the full review again
-(the harness keeps the cut reply for a week, so that try costs nothing until then).
+review_escalate. A second look that fails keeps the first verdict, and is asked again after a week. So is a
+quick verdict after a reply cut at the limit: it stands for a week, then the full review is tried again.
+The key is the changed lines without hunk numbers, so a patch that only moved in its file keeps its review.
 """
 
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import re
 import json
@@ -16,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 from . import ailog, log
-from .ai import harness, pool
+from .ai import harness, memo, pool
 from .ai.agent import Toolbox, web_tools
 from .ai.config import AIConfig
 from .ai.harness import NEGATIVE_DAYS
@@ -89,23 +88,24 @@ def callees(work: Path, local: str, diff: str) -> str:
     return "\n\n".join(out)
 
 
+CALLEES = "\n\n=== called functions as they are in our tree, not changed by this patch ===\n"
+
+
+def _key(cfg: AIConfig, effort: str, subject: str, diff: str, profile: str) -> str:
+    """The changed lines without hunk numbers or the called functions, the curated profile and the prompts."""
+    tools = "tools" if cfg.review_tools else ""
+    return memo.key("T7", cfg.model_for("review"), cfg.thinking_for("review"), effort, cfg.prompt_version,
+                    prompt_hash("T7", cfg.prompt_version), tools, memo.profile_key(profile), subject,
+                    memo.stable_diff(diff.split(CALLEES)[0]))
+
+
 def _cache(state: Path, cfg: AIConfig, effort: str, subject: str, diff: str, profile: str = "") -> Path:
+    """Where verdicts were kept before the memo, read once and moved over."""
     tools = "tools" if cfg.review_tools else ""
     parts = (cfg.model_for("review"), cfg.thinking_for("review"), effort, cfg.prompt_version, prompt_hash("T7", cfg.prompt_version),
              tools, profile, subject, diff)
     key = hashlib.sha256("\0".join(parts).encode()).hexdigest()
     return state / "review" / f"{key}.json"
-
-
-def _load(path: Path) -> dict | None:
-    """A cached verdict, None when missing or when a "no answer" second look is due again."""
-    if not path.exists():
-        return None
-    item = json.loads(path.read_text())
-    due = item.get("retry_after")
-    if due and dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") >= due:
-        return None
-    return item
 
 
 def _flagged(item: dict) -> bool:
@@ -190,15 +190,13 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
     jobs = [(f"{tag}{i + 1}", entry) for i, entry in enumerate(todo)]
     results = pool.run_all(jobs, job, cfg.parallel)
     later = set()
-    for (_, (c, _, path)), r in zip(jobs, results):
+    for (_, (c, _, k)), r in zip(jobs, results):
         if isinstance(r, dict):
             if escalated:
                 r["escalated"] = True
             out[c.sha] = r
-            if r.get("effort"):  # quick verdict after a cut reply, the full review is tried again next run
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(r))
+            # a quick verdict after a cut reply stands for a week, then the full review is tried again
+            memo.Memo(ctx[5]).put("review", k, r, retry_days=NEGATIVE_DAYS if r.get("effort") else None)
         else:
             missed.add(c.sha)
             if r in (None, pool.STOP):
@@ -214,21 +212,23 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     first, second = cfg.effort_for("review"), cfg.review_escalate
     out: dict[str, dict] = {}
     todo, again = [], []
+    book = memo.Memo(state)
     for c, local in applied:
         diff = changed_lines(work, local)
         ctx_src = callees(work, local, diff)
         if ctx_src:
-            diff += "\n\n=== called functions as they are in our tree, not changed by this patch ===\n" + ctx_src
-        p1, p2 = _cache(state, cfg, first, c.subject, diff, profile), _cache(state, cfg, second, c.subject, diff, profile)
-        i1, i2 = _load(p1), _load(p2) if second != "off" else None
+            diff += CALLEES + ctx_src
+        k1, k2 = _key(cfg, first, c.subject, diff, profile), _key(cfg, second, c.subject, diff, profile)
+        i1 = book.get("review", k1, [_cache(state, cfg, first, c.subject, diff, profile)])
+        i2 = book.get("review", k2, [_cache(state, cfg, second, c.subject, diff, profile)]) if second != "off" else None
         if i2:
             out[c.sha] = i2
         elif i1:
             out[c.sha] = i1
             if _recheck(out[c.sha], cfg):
-                again.append((c, diff, p2))
+                again.append((c, diff, k2))
         else:
-            todo.append((c, diff, p1))
+            todo.append((c, diff, k1))
     log.info(f"{len(out)} reviews from cache, {len(todo)} to ask")
     if (todo or again) and (cfg.mode != "ci" or not cfg.api_key):
         log.warn(f"AI review unavailable (mode {cfg.mode}), {len(todo)} patches not reviewed", title="review")
@@ -239,18 +239,16 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         ailog.heading("pass 1", f"{ailog.plural(len(todo), 'patch')}, effort {first}, one per call, {cfg.parallel} at once")
         _run(todo, out, missed, ctx, first, "r", "review:1", MIN_TOKENS, fallback=FALLBACK)
         ailog.flush_raw("AI review pass 1")
-        again += [(c, diff, _cache(state, cfg, second, c.subject, diff, profile)) for c, diff, _ in todo
+        again += [(c, diff, _key(cfg, second, c.subject, diff, profile)) for c, diff, _ in todo
                   if c.sha in out and _recheck(out[c.sha], cfg)]
     if again:
         ailog.heading("pass 2", f"{ailog.plural(len(again), 'patch')} with {' or '.join(cfg.review_recheck)}, effort {second}, one per call, {cfg.parallel} at once")
         kept: set[str] = set()
         later = _run(again, out, kept, ctx, second, "m", "review:2", SECOND_TOKENS, escalated=True)
         ailog.flush_raw("AI review pass 2")
-        for c, _, p2 in again:
+        for c, _, k2 in again:
             if c.sha in kept - later and c.sha in out:  # no answer at this effort: keep the first verdict, ask again in a week
-                due = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=NEGATIVE_DAYS)).isoformat(timespec="seconds")
-                p2.parent.mkdir(parents=True, exist_ok=True)
-                p2.write_text(json.dumps({**out[c.sha], "second_look": "no answer", "retry_after": due}))
+                book.put("review", k2, {**out[c.sha], "second_look": "no answer"}, retry_days=NEGATIVE_DAYS)
         if kept - later:
             log.info(f"{len(kept - later)} second looks gave no answer, their first verdict stays")
     rows = []

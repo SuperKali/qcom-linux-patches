@@ -610,7 +610,7 @@ def test_turns_sent_before_a_provider_error_are_recorded(agent_env, monkeypatch)
     _scripted(monkeypatch, _tool_use(), providers.ProviderError("HTTP 401: bad key"))
     out = harness.run(_t7_task(), cfg, state, tools=box)
     assert out.status == "needs_human" and harness._RUN_CALLS == 1 and _usage_lines(state)[0]["calls"] == 1
-    assert not list((state / "cache").glob("*.json"))  # an auth error is not a property of the inputs
+    assert not list((state / "memo" / "calls").rglob("*.json"))  # an auth error is not a property of the inputs
 
 
 def test_budget_defer_inside_the_loop_records_the_turns(agent_env, monkeypatch):
@@ -808,10 +808,10 @@ def test_deterministic_failures_are_cached_for_a_week(tmp_path):
     assert out.status == "needs_human" and out.calls == 2
     again = harness.run(resolve_task(), cfg, tmp_path, call=model)
     assert again.cached and again.status == "needs_human" and again.calls == 0 and "asked again" in again.notes[0]
-    entry = next((tmp_path / "cache").glob("*.json"))
+    entry = next((tmp_path / "memo" / "calls").rglob("*.json"))
     saved = json.loads(entry.read_text())
     assert saved["negative"] and saved["reason"] == "reply contains no JSON object"
-    saved["at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat(timespec="seconds")
+    saved["retry_after"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat(timespec="seconds")
     entry.write_text(json.dumps(saved))
     model = FakeModel(json.dumps(resolved()))
     assert harness.run(resolve_task(), cfg, tmp_path, call=model).status == "resolved" and not model.replies
@@ -820,21 +820,21 @@ def test_deterministic_failures_are_cached_for_a_week(tmp_path):
 def test_http_400_is_cached_but_deferred_and_auth_errors_are_not(tmp_path):
     cfg = AIConfig(model="m")
     out = harness.run(resolve_task(), cfg, tmp_path / "a", call=FakeModel(providers.Deferred("HTTP 429: 1302")))
-    assert out.status == "deferred" and not (tmp_path / "a" / "cache").exists()
+    assert out.status == "deferred" and not (tmp_path / "a" / "memo").exists()
     harness.run(resolve_task(), cfg, tmp_path / "b", call=FakeModel(providers.ProviderError("HTTP 401: key")))
-    assert not (tmp_path / "b" / "cache").exists()
+    assert not (tmp_path / "b" / "memo").exists()
     model = FakeModel(providers.ProviderError("HTTP 400: context too long"))
     harness.run(resolve_task(), cfg, tmp_path / "c", call=model)
     assert harness.run(resolve_task(), cfg, tmp_path / "c", call=model).cached
     out = harness.run(resolve_task(), AIConfig(model="m", max_prompt_kb=-1), tmp_path / "d", call=FakeModel())
-    assert "KB limit" in out.errors[0] and not (tmp_path / "d" / "cache").exists()
+    assert "KB limit" in out.errors[0] and not (tmp_path / "d" / "memo").exists()
 
 
 def test_http_400_after_calls_is_cached(agent_env, monkeypatch):
     cfg, box, state = agent_env
     _scripted(monkeypatch, _tool_use(), providers.ProviderError("HTTP 400: prompt is too long for the context"))
     harness.run(_t7_task(), cfg, state, tools=box)
-    saved = json.loads(next((state / "cache").glob("*.json")).read_text())
+    saved = json.loads(next((state / "memo" / "calls").rglob("*.json")).read_text())
     assert saved["negative"] and "too long" in saved["reason"]
 
 
@@ -967,7 +967,7 @@ def test_github_401_warns_once_and_rate_limits_answer_plainly(monkeypatch):
     assert box.run("mainline_commits", {"query": "x"}) == agent.GITHUB_DOWN
 
 
-def test_review_fallback_verdict_is_not_cached(tmp_path, monkeypatch):
+def test_review_quick_verdict_stands_for_a_week_then_the_full_review_runs_again(tmp_path, monkeypatch):
     def answer(n, batch, effort):
         if effort == "high":
             return harness.Outcome("needs_human", truncated=True, errors=["cut"])
@@ -979,12 +979,22 @@ def test_review_fallback_verdict_is_not_cached(tmp_path, monkeypatch):
     assert calls == [("r1", 1, "high"), ("r1l", 1, "low")]
     calls.clear()
     R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == []
+    _expire(tmp_path)
+    R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == [("r1", 1, "high"), ("r1l", 1, "low")]  # the full review is tried again
 
 
-def test_review_second_look_without_answer_is_asked_again_after_a_week(tmp_path, monkeypatch):
+def _expire(state):
     import datetime as dt
+    for f in (state / "memo" / "review").rglob("*.json"):
+        item = json.loads(f.read_text())
+        if item.get("retry_after"):
+            item["retry_after"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat(timespec="seconds")
+            f.write_text(json.dumps(item))
 
+
+def test_review_second_look_without_answer_is_asked_again_after_a_week(tmp_path, monkeypatch):
     def answer(n, batch, effort):
         if effort == "high":
             return _items(batch, lambda c: "block")
@@ -997,11 +1007,7 @@ def test_review_second_look_without_answer_is_asked_again_after_a_week(tmp_path,
     calls.clear()
     R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == []
-    for f in (tmp_path / "review").glob("*.json"):
-        item = json.loads(f.read_text())
-        if item.get("retry_after"):
-            item["retry_after"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat(timespec="seconds")
-            f.write_text(json.dumps(item))
+    _expire(tmp_path)
     R.review(applied[:1], tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == [("m1", 1, "max")]
 
@@ -1046,3 +1052,37 @@ def test_t4_description_with_chatbot_wording_is_dropped():
     out = harness.Outcome("ok")
     harness._post_check(t, {"title": "drm/msm/dp: fix HPD", "text": "HPD was lost on replug.", "test": "replug", "risk": "low"}, out)
     assert out.status == "ok"
+
+
+def test_a_legacy_negative_entry_still_ages_by_its_date(tmp_path):
+    import datetime as dt
+
+    cfg, task = AIConfig(model="m"), resolve_task()
+    key = task.cache_key("m:" + cfg.thinking_for(task.schema_name) + ":" + cfg.effort_for(task.schema_name))
+    (tmp_path / "cache").mkdir()
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)).isoformat(timespec="seconds")
+    (tmp_path / "cache" / f"{key}.json").write_text(json.dumps({"status": "needs_human", "data": None, "errors": ["x"],
+                                                               "negative": True, "at": old}))
+    model = FakeModel(json.dumps(resolved()))
+    assert harness.run(task, cfg, tmp_path, call=model).status == "resolved" and not model.replies
+
+
+def test_memo_moves_legacy_entries_and_prunes_what_nobody_reads(tmp_path):
+    import os
+    import time
+
+    from qlp.ai import memo
+
+    legacy = tmp_path / "review" / "old.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({"verdict": "ok"}))
+    book = memo.Memo(tmp_path)
+    assert book.get("review", "k" * 64, [legacy]) == {"verdict": "ok"}
+    assert book.path("review", "k" * 64).exists()
+    old = time.time() - 61 * 86400
+    os.utime(legacy, (old, old))
+    assert memo.prune(tmp_path) == 1 and not legacy.exists() and book.path("review", "k" * 64).exists()
+    a = "diff --git a/x.c b/x.c\n@@ -10,3 +12,4 @@ int f(void)\n ctx one\n-a\n+b"
+    b = "diff --git a/x.c b/x.c\n@@ -90,3 +95,4 @@ int g(void)\n ctx changed by another patch\n-a\n+b"
+    assert memo.stable_diff(a) == memo.stable_diff(b) != memo.stable_diff(a.replace("+b", "+c"))
+    assert memo.stable_diff(a + "\n\n") == memo.stable_diff(a)

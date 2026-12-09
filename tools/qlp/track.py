@@ -228,14 +228,22 @@ def full_config(family: str, target: str, work: Path) -> dict[str, str]:
     return build.olddefconfig(work, (target_dir(family, target) / "kernel.config").read_text())
 
 
-def profile(family: str, target: str, base: str, chain: set[str], paths: list[str], work: Path | None = None) -> str:
+class Profile(str):
+    """The board profile sent to the AI, with .key: the curated part only, which keys the cached answers. The kernel
+    tag and the device tree summary of the current tree stay out of the key, so a bump does not ask everything again."""
+
+    key: str
+
+
+def profile(family: str, target: str, base: str, chain: set[str], paths: list[str], work: Path | None = None) -> Profile:
     """What the AI knows about the boards: curated components, enabled device tree nodes, kernel, usual paths."""
     from .hwprofile import board_profile
 
-    lines = [f"kernel: {target} branch on {base}"]
-    lines += [board_profile(family, b, work) for b in boards_of(family, target)]
-    lines.append(f"usual paths for this family: {', '.join(paths)}")
-    return "\n".join(lines)
+    boards = boards_of(family, target)
+    usual = f"usual paths for this family: {', '.join(paths)}"
+    out = Profile("\n".join([f"kernel: {target} branch on {base}", *(board_profile(family, b, work) for b in boards), usual]))
+    out.key = "\n".join([*(board_profile(family, b, None) for b in boards), usual])
+    return out
 
 
 BUMP_AI_CALLS = 5

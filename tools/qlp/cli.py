@@ -386,6 +386,11 @@ def cmd_track(a: argparse.Namespace) -> int:
     summary(res, load_config(), REPO_ROOT / ".cache" / "ai")
     if a.json:
         save(res, Path(a.json))
+    from .ai.memo import PRUNE_DAYS, prune
+
+    gone = prune(REPO_ROOT / ".cache" / "ai")
+    if gone:
+        log.info(f"dropped {gone} AI answers no run has read for {PRUNE_DAYS} days")
     return 0
 
 

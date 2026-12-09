@@ -1,4 +1,4 @@
-"""Run one AI task: cache, budget, single call, parse, deterministic checks."""
+"""Run one AI task: memo, budget, single call, parse, deterministic checks."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .. import prose
-from . import providers
+from . import memo, providers
 from .config import AIConfig
 from .guards import GuardReport, check_resolution
 from .tasks import RESOLVE, Task, parse_reply, render
@@ -166,12 +166,11 @@ def _negative(errors: list[str], truncated: bool) -> str:
     return ""
 
 
-def _read_cache(path: Path) -> dict | None:
-    try:
-        saved = json.loads(path.read_text())
-    except (OSError, ValueError):
+def _read_cache(book: memo.Memo, key: str, legacy: Path) -> dict | None:
+    saved = book.get("calls", key, [legacy])
+    if saved is None:
         return None
-    if saved.get("negative"):
+    if saved.get("negative") and not saved.get("retry_after"):  # written before the memo: aged by "at"
         try:
             at = dt.datetime.fromisoformat(saved["at"])
         except (KeyError, TypeError, ValueError):
@@ -189,8 +188,9 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
     model = cfg.model_for(task.schema_name)
     thinking = cfg.thinking_for(task.schema_name)
     effort = task.meta.get("effort") or cfg.effort_for(task.schema_name)
-    cache = state_dir / "cache" / f"{task.cache_key(model + ':' + thinking + ':' + effort, tools is not None)}.json"
-    saved = _read_cache(cache) if cache.exists() else None
+    key = task.cache_key(model + ':' + thinking + ':' + effort, tools is not None)
+    book = memo.Memo(state_dir)
+    saved = _read_cache(book, key, state_dir / "cache" / f"{key}.json")
     if saved:
         out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True,
                       truncated=bool(saved.get("truncated")))
@@ -284,15 +284,13 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
         out.data = data
         _post_check(task, data, out)
     if out.data:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"status": out.status, "data": out.data, "errors": out.errors}))
+        book.put("calls", key, {"status": out.status, "data": out.data, "errors": out.errors})
     else:
         reason = _negative(out.errors, out.truncated)
         if reason:  # deterministic failure: same inputs, same failure, so it waits a week before costing again
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps({"status": out.status, "data": None, "errors": out.errors, "negative": True,
-                                         "reason": reason, "truncated": out.truncated,
-                                         "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
+            book.put("calls", key, {"status": out.status, "data": None, "errors": out.errors, "negative": True,
+                                    "reason": reason, "truncated": out.truncated, "at": memo.now()},
+                     retry_days=NEGATIVE_DAYS)
     return out
 
 
