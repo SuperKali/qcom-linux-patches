@@ -40,7 +40,6 @@ class Outcome:
 _LOCK = threading.Lock()
 _RUN_CALLS = 0  # calls made by this process, shared by every Budget
 _STARTED = dt.datetime.now(dt.timezone.utc)
-NEGATIVE_DAYS = 7  # a failure that would repeat with the same inputs is not asked again for this long
 
 
 def usage_id() -> str:
@@ -166,7 +165,7 @@ def _negative(errors: list[str], truncated: bool) -> str:
     return ""
 
 
-def _read_cache(book: memo.Memo, key: str, legacy: Path) -> dict | None:
+def _read_cache(book: memo.Memo, key: str, legacy: Path, days: int) -> dict | None:
     saved = book.get("calls", key, [legacy])
     if saved is None:
         return None
@@ -175,7 +174,7 @@ def _read_cache(book: memo.Memo, key: str, legacy: Path) -> dict | None:
             at = dt.datetime.fromisoformat(saved["at"])
         except (KeyError, TypeError, ValueError):
             return None
-        if dt.datetime.now(dt.timezone.utc) - at > dt.timedelta(days=NEGATIVE_DAYS):
+        if dt.datetime.now(dt.timezone.utc) - at > dt.timedelta(days=days):
             return None
     return saved
 
@@ -190,12 +189,12 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
     effort = task.meta.get("effort") or cfg.effort_for(task.schema_name)
     key = task.cache_key(model + ':' + thinking + ':' + effort, tools is not None)
     book = memo.Memo(state_dir)
-    saved = _read_cache(book, key, state_dir / "cache" / f"{key}.json")
+    saved = _read_cache(book, key, state_dir / "cache" / f"{key}.json", cfg.retry_days)
     if saved:
         out = Outcome(saved["status"], data=saved["data"], errors=saved["errors"], cached=True,
                       truncated=bool(saved.get("truncated")))
         if saved.get("negative"):
-            out.notes.append(f"failed on {saved['at'][:10]} with the same inputs, asked again after {NEGATIVE_DAYS} days")
+            out.notes.append(f"failed on {saved['at'][:10]} with the same inputs, asked again after {cfg.retry_days} days")
         if out.data:
             _post_check(task, out.data, out)
         return out
@@ -290,7 +289,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
         if reason:  # deterministic failure: same inputs, same failure, so it waits a week before costing again
             book.put("calls", key, {"status": out.status, "data": None, "errors": out.errors, "negative": True,
                                     "reason": reason, "truncated": out.truncated, "at": memo.now()},
-                     retry_days=NEGATIVE_DAYS)
+                     retry_days=cfg.retry_days)
     return out
 
 

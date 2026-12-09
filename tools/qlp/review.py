@@ -18,12 +18,8 @@ from . import ailog, log
 from .ai import harness, memo, pool
 from .ai.agent import Toolbox, web_tools
 from .ai.config import AIConfig
-from .ai.harness import NEGATIVE_DAYS
 from .ai.tasks import Task, prompt_hash
 
-MIN_TOKENS = 16000    # one patch at high, reasoning included
-MAX_TOOLS_PER_TURN = 3  # lookups one turn may run, the rest answer "limit reached"
-SECOND_TOKENS = 24000
 FALLBACK = "low"     # effort for patches whose reply ran out of tokens, low answered 5 commits in 388 tokens in the probe
 MAX_DIFF_LINES = 1200
 MAX_CALLEE_LINES = 800   # definitions of the functions the patch calls, taken from our tree
@@ -131,7 +127,7 @@ def _ask(n: str, key: str, batch: list, family: str, base: str, profile: str, bu
                 "reason": c.reason, "built": built.get(c.sha, []), "diff": diff} for c, diff, _ in batch]
     task = Task("T7", prompt_version=cfg.prompt_version, id=f"review-{family}-{batch[0][0].sha[:12]}-{len(batch)}",
                 meta={"shas": [c.sha for c, _, _ in batch], "effort": effort, "max_tokens": max_tokens,
-                      "max_tools_per_turn": MAX_TOOLS_PER_TURN},
+                      "max_tools_per_turn": cfg.max_tools_per_turn},
                 fields={"FAMILY": family, "BASE": base, "PROFILE": profile, "PATCHES_JSON": json.dumps(patches, indent=1),
                         "TOOLS": TOOLS_ON if tools else TOOLS_OFF})
     res = harness.run(task, cfg, state, tools=tools)
@@ -147,6 +143,10 @@ def _ask(n: str, key: str, batch: list, family: str, base: str, profile: str, bu
     return res
 
 
+def _tokens(cfg: AIConfig, name: str) -> int:
+    return cfg.max_output_tokens.get(name) or AIConfig().max_output_tokens[name]
+
+
 def _one(job: tuple, ctx: tuple, effort: str, key: str, max_tokens: int, fallback: str):
     """Review one patch. A reply cut at the limit is asked again at the fallback effort, which answers in a few hundred tokens."""
     name, entry = job
@@ -159,7 +159,7 @@ def _one(job: tuple, ctx: tuple, effort: str, key: str, max_tokens: int, fallbac
     level = effort
     if res.truncated and not res.data and retry:
         level = fallback
-        res = _ask(f"{name}l", key, [entry], family, base, profile, built, cfg, state, fallback, MIN_TOKENS, "[red]no answer[/]")
+        res = _ask(f"{name}l", key, [entry], family, base, profile, built, cfg, state, fallback, _tokens(cfg, "review"), "[red]no answer[/]")
     if res.status == "deferred":
         return pool.STOP
     if res.status != "ok" or not res.data or not res.data["items"]:
@@ -196,7 +196,7 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
                 r["escalated"] = True
             out[c.sha] = r
             # a quick verdict after a cut reply stands for a week, then the full review is tried again
-            memo.Memo(ctx[5]).put("review", k, r, retry_days=NEGATIVE_DAYS if r.get("effort") else None)
+            memo.Memo(ctx[5]).put("review", k, r, retry_days=ctx[4].retry_days if r.get("effort") else None)
         else:
             missed.add(c.sha)
             if r in (None, pool.STOP):
@@ -251,17 +251,17 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     missed: set[str] = set()
     if todo:
         ailog.heading("pass 1", f"{ailog.plural(len(todo), 'patch')}, effort {first}, one per call, {cfg.parallel} at once")
-        _run(todo, out, missed, ctx, first, "r", "review:1", MIN_TOKENS, fallback=FALLBACK)
+        _run(todo, out, missed, ctx, first, "r", "review:1", _tokens(cfg, "review"), fallback=FALLBACK)
         ailog.flush_raw("AI review pass 1")
         again += [(c, diff, second_key[c.sha]) for c, diff, _ in todo if c.sha in out and _recheck(out[c.sha], cfg)]
     if again:
         ailog.heading("pass 2", f"{ailog.plural(len(again), 'patch')} with {' or '.join(cfg.review_recheck)}, effort {second}, one per call, {cfg.parallel} at once")
         kept: set[str] = set()
-        later = _run(again, out, kept, ctx, second, "m", "review:2", SECOND_TOKENS, escalated=True)
+        later = _run(again, out, kept, ctx, second, "m", "review:2", _tokens(cfg, "review_escalate"), escalated=True)
         ailog.flush_raw("AI review pass 2")
         for c, _, k2 in again:
             if c.sha in kept - later and c.sha in out:  # no answer at this effort: keep the first verdict, ask again in a week
-                book.put("review", k2, {**out[c.sha], "second_look": "no answer"}, retry_days=NEGATIVE_DAYS)
+                book.put("review", k2, {**out[c.sha], "second_look": "no answer"}, retry_days=cfg.retry_days)
         if kept - later:
             log.info(f"{len(kept - later)} second looks gave no answer, their first verdict stays")
     rows = []

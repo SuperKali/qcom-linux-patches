@@ -17,7 +17,7 @@ import os
 import shutil
 from pathlib import Path
 
-PRUNE_DAYS = 60
+PRUNE_DAYS = 60  # default of memo_days in ai.yaml
 
 
 def key(*parts: str) -> str:

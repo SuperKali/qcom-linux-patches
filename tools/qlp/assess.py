@@ -14,8 +14,6 @@ from .ai.config import AIConfig
 from .ai.tasks import Task, clean_depends, prompt_hash
 from .gitops import KERNEL_GIT
 
-BATCH = 10
-ESCALATE_TOKENS = 16000  # one commit at high: up to 7300 output tokens per commit on the first full run, room for twice that
 MAX_DIFF_LINES = 200
 MAX_MESSAGE_LINES = 20
 TRAILER = re.compile(r"^(Signed-off-by|Reviewed-by|Acked-by|Tested-by|Cc|Link|Reported-by|Co-developed-by|Suggested-by):", re.I)
@@ -59,7 +57,7 @@ def _ask(n: str, key: str, batch: list, commits: list, family: str, base: str, p
          effort: str | None = None):
     """One batch. Returns the items, "split" when the reply was cut at the output limit, or None to stop the run."""
     task = Task("T6", prompt_version=cfg.prompt_version, id=f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}",
-                meta={"shas": [c.sha for c in batch], "effort": effort, "max_tokens": ESCALATE_TOKENS * len(batch) if effort else None},
+                meta={"shas": [c.sha for c in batch], "effort": effort, "max_tokens": cfg.max_output_tokens.get("triage_escalate", 16000) * len(batch) if effort else None},
                 fields={"FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
     res = harness.run(task, cfg, state)
     items = res.data["items"] if res.status == "ok" and res.data else []
@@ -188,11 +186,11 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
         return out
     passes = []
     if todo:
-        ailog.heading("pass 1", f"{ailog.plural(len(todo), 'commit')}, effort {cfg.effort_for('triage')}, up to {BATCH} per call")
-        _run_batches(todo, out, family, base, profile, cfg, state, effort=None, size=BATCH, tag="a", key="assessment:1")
+        ailog.heading("pass 1", f"{ailog.plural(len(todo), 'commit')}, effort {cfg.effort_for('triage')}, up to {cfg.triage_batch} per call")
+        _run_batches(todo, out, family, base, profile, cfg, state, effort=None, size=cfg.triage_batch, tag="a", key="assessment:1")
         ailog.flush_raw("AI assessment pass 1")
         first = [out[c.sha] for c in todo if c.sha in out]
-        passes.append(["1 all new", cfg.effort_for("triage"), str(BATCH), "assessment:1", _counts(first, unclear=True)])
+        passes.append(["1 all new", cfg.effort_for("triage"), str(cfg.triage_batch), "assessment:1", _counts(first, unclear=True)])
     # Second pass: commits the quick pass could not settle are asked again with more reasoning.
     hard = [c for c in cands if c.sha in out and not out[c.sha].get("escalated") and _unclear(out[c.sha])]
     if hard and cfg.triage_escalate != "off":
