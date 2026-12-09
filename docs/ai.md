@@ -58,6 +58,6 @@ The key is read from the variable named in `api_key_env` and is never written to
 - Runs stop asking after `run_hours`, so the nightly job leaves the morning quota alone.
 - Conflict resolution runs at `max`. The output limit counts the reasoning too. Review and the second assessment pass send one commit per call, and the families run side by side, so a reply that runs out of tokens only costs that commit. A review cut at the limit is asked again at `low`, marked as a quick look, and the full review is tried again after `retry_days` (7).
 - `./qlp ai-probe` (or the AI probe workflow) sends one fixed batch with several settings and prints tokens, time and decisions, so a change of provider or model can be measured before it is trusted.
-- Each task type has its own output limit. A run stops asking at `max_calls_per_run`, or at its share of `max_calls_per_window` when the family jobs run side by side: the window, 5 hours like the Z.ai quota, is split evenly between them. When a provider rate-limits, the task waits for the next run.
+- Each task type has its own output limit. A run stops asking at `max_calls_per_run`, or at its share of `max_calls_per_window` when the family jobs run side by side: the window, 5 hours like the Z.ai quota, is split evenly between them. When a provider rate-limits or a budget runs out, that task and every later AI task of the run wait for the next run, and answers already in the memo are still used.
 
 `./qlp ai` prints the current settings and the size of each prompt.

@@ -1,5 +1,7 @@
 """Tracker helpers and PR body, no network."""
 
+import json
+
 from qlp.pr import _esc, body
 from qlp.track import Candidate, _ignored, _version_key, norm_subject
 
@@ -217,3 +219,26 @@ def test_the_bump_plan_is_reused_while_its_inputs_stay_the_same(tmp_path, monkey
     track._bump_plan("qrb2210", "edge", job2, {}, {}, set())
     track._bump_plan("qrb2210", "edge", job2, {}, {}, set())
     assert len(calls) == 4  # a plan that waited for the budget is asked again
+
+
+def test_every_conflict_kind_needs_a_call_and_reads_as_words():
+    from qlp.model import CONFLICTS, Status
+    from qlp.status import render
+
+    res = {"family": "f", "target": "edge", "candidates": [
+        {"sha": f"{i}" * 40, "status": str(s), "subject": f"s{i}", "reason": "r"} for i, s in enumerate(sorted(CONFLICTS))]}
+    text = render(res, None, None, [])
+    assert f"{len(CONFLICTS)} items need your call" in text and "build failed" in text and "build_failed" not in text
+    assert "`decisions/f/edge.yaml`" in text
+    assert json.dumps({"s": Status.WAITS}) == '{"s": "waits"}' and Status.WAITS == "waits"
+
+
+def test_qlp_pr_refuses_a_result_of_another_schema(tmp_path, monkeypatch):
+    from qlp import pr, status
+
+    seen = []
+    monkeypatch.setattr(status, "update", lambda res, log_url, prs: seen.append(res))
+    path = tmp_path / "track.json"
+    path.write_text(json.dumps({"schema": 1, "family": "f", "target": "edge", "candidates": []}))
+    assert pr.open_or_update(str(path), None, "url") == []
+    assert seen and "schema 1" in seen[0]["crashed"]

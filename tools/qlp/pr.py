@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from . import log, prose
+from .model import CONFLICTS, SCHEMA
 from .commands import GROUP
 from .publish import bodies, branches
 from .labels import definitions, labels_for
@@ -130,6 +131,9 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> list
             status.update({"family": fam, "target": tgt, "crashed": "no result was written, see the log"}, log_url, [])
         return []
     res = json.loads(path.read_text())
+    if not res.get("crashed") and res.get("schema") != SCHEMA:  # written by another qlp version, its statuses may differ
+        res = {"family": res.get("family", ""), "target": res.get("target", ""),
+               "crashed": f"the result has schema {res.get('schema')}, this qlp reads schema {SCHEMA}"}
     if res.get("crashed"):
         status.update(res, log_url, [])
         return []
@@ -240,7 +244,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     return urls
 
 
-WAITING = {"pending", "maybe", "conflict", "assess"}
+WAITING = {"pending", "maybe", "assess"} | CONFLICTS
 
 
 def close_reason(pr: dict, res: dict) -> str | None:
