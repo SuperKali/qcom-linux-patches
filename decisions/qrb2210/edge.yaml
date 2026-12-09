@@ -1,0 +1,6 @@
+# Maintainer decisions for qrb2210/edge. Written by qlp from /skip and /take comments, edit freely.
+ignore:
+- target: edge
+  reason: 'closed without merging in #8'
+  sha: 9ff6e213635b
+  subject: 'arm64: defconfig: enable configs for already-applied board features'
