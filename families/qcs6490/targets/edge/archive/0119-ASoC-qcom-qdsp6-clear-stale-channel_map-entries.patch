@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fabian Renn-Giles <fabian@fielding.dev>
+Date: Sat, 7 Nov 2026 01:41:43 +0000
+Subject: ASoC: qcom: qdsp6: clear stale channel_map entries
+
+Since commit c663014e452d ("ASoC: qcom: audioreach: compute active
+channel maps from channel_map"), the codec DMA active_channels_mask is
+built from the non-zero entries of the channel_map instead of from
+num_channels.
+
+q6dma_set_channel_map() only writes the first tx_num/rx_num entries.
+The per-DAI module_config in q6apm-lpass-dais is persistent, so entries
+written by an earlier, wider configuration survive a later narrower one.
+E.g. after a 4 channel setup, a 2 channel capture on VA_CODEC_DMA_TX_0
+keeps the map 01 02 04 05 and sends active_channels_mask = 0xf with
+num_channels = 2, causing the DSP to reject the graph start.
+
+Clear the whole channel_map in q6dma_set_channel_map() before filling it.
+
+Fixes: c663014e452d ("ASoC: qcom: audioreach: compute active channel maps from channel_map")
+Link: https://patchwork.kernel.org/project/linux-arm-msm/patch/20261028100708.6808-1-fabian@fielding.dev/
+Signed-off-by: Fabian Renn-Giles <fabian@fielding.dev>
+[sophon@radxa.com: rebase on top of q6dsp_map_channels() conversion]
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+(cherry picked from commit c9f2e9cb41f35650d32e2582cd79ec920251551e)
+Signed-off-by: SuperKali <hello@superkali.me>
+---
+ sound/soc/qcom/qdsp6/q6apm-lpass-dais.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index 111111111111..222222222222 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -99,6 +99,7 @@ static int q6dma_set_channel_map(struct snd_soc_dai *dai,
+ 				tx_num);
+ 			return -EINVAL;
+ 		}
++		memset(cfg->channel_map, 0, sizeof(cfg->channel_map));
+ 		for (i = 0; i < tx_num; i++)
+ 			cfg->channel_map[i] = tx_ch_mask[i];
+ 
+@@ -123,6 +124,7 @@ static int q6dma_set_channel_map(struct snd_soc_dai *dai,
+ 				rx_num);
+ 			return -EINVAL;
+ 		}
++		memset(cfg->channel_map, 0, sizeof(cfg->channel_map));
+ 		for (i = 0; i < rx_num; i++)
+ 			cfg->channel_map[i] = rx_ch_mask[i];
+ 
+-- 
+Armbian
+
