@@ -22,7 +22,7 @@ from pathlib import Path
 from .. import log
 from . import mcp
 from .config import AIConfig
-from .providers import Deferred, ProviderError, Reply, _post, _usage, run_deadline
+from .providers import Deferred, ProviderError, Reply, _usage, anthropic_body, anthropic_send, check
 
 MAX_TOOL_LINES = 120
 MAX_GREP_HITS = 30
@@ -342,14 +342,10 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
     the prompt with a whole conversation, for one more turn after a reply that did not parse."""
     if cfg.api != "anthropic":
         raise ProviderError("tools need the anthropic api")
-    if not cfg.api_key:
-        raise ProviderError(f"{cfg.api_key_env} is not set")
-    model = model or cfg.model
+    model = check(cfg, model)
     nonce = nonce or secrets.token_hex(6)
     meter = meter if meter is not None else {}
     start = time.monotonic()
-    auth = {"x-api-key": cfg.api_key} if cfg.auth == "x-api-key" else {"authorization": f"Bearer {cfg.api_key}"}
-    headers = {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}
     messages: list[dict] = list(history) if history else [{"role": "user", "content": prompt}]
     usage = meter.setdefault("usage", {"input": 0, "output": 0, "cached": 0})
     reasoning, turns, data = [], 0, {}
@@ -358,23 +354,17 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
         if stop:
             raise Deferred(stop)
         final = turns >= max_turns
-        body = {"model": model, "max_tokens": max_tokens, "system": [{"type": "text", "text": system}],
-                "messages": messages, "tools": tools.specs()}
+        body = anthropic_body(cfg, model, system, messages, max_tokens, thinking=thinking, effort=effort, tools=tools.specs())
         if final and _TOOL_CHOICE["ok"]:
             body["tool_choice"] = {"type": "none"}
-        if effort and effort != "default":
-            body["output_config"] = {"effort": effort}
-        if thinking == "disabled":
-            body["thinking"] = {"type": "disabled"}
-        url = f"{cfg.base_url.rstrip('/')}/v1/messages"
         try:
-            data = _post(url, headers, body, cfg.timeout_s, deadline=run_deadline(cfg))
+            data = anthropic_send(cfg, body)
         except ProviderError as e:
             if "tool_choice" not in body or isinstance(e, Deferred) or "tool_choice" not in str(e):
                 raise
             _TOOL_CHOICE["ok"] = False  # endpoint without tool_choice none, the closing text alone asks for the answer
             body.pop("tool_choice")
-            data = _post(url, headers, body, cfg.timeout_s, deadline=run_deadline(cfg))
+            data = anthropic_send(cfg, body)
         turns += 1
         meter["calls"] = meter.get("calls", 0) + 1
         for k, v in _usage("anthropic", data.get("usage") or {}).items():
@@ -399,4 +389,5 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
     convo = messages + [{"role": "assistant", "content": [{"type": "text", "text": text or "(no answer)"}]}]
     return Reply(text=text, model=data.get("model", model), usage=dict(usage), duration_s=round(time.monotonic() - start, 1),
                  truncated=data.get("stop_reason") == "max_tokens", reasoning="\n".join(reasoning), calls=turns,
+                 stop=data.get("stop_reason") or "",
                  tool_log=list(tools.log), messages=convo)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 
 from . import log
 from .ai import harness, providers
@@ -31,12 +32,11 @@ SAMPLE = [
 ]
 PROFILE = "Radxa Dragon Q6A: RTL8111H/K 1 GbE on PCIe0 (r8169), RA620 DP-to-HDMI bridge, UFS 3.1 module, Venus/Iris VPU on SC7280."
 
-VARIANTS = [
-    ("anthropic, output_config effort low", "anthropic", {"output_config": {"effort": "low"}}),
-    ("anthropic, output_config effort high", "anthropic", {"output_config": {"effort": "high"}}),
-    ("anthropic, output_config effort max", "anthropic", {"output_config": {"effort": "max"}}),
+VARIANTS = [  # label, effort_field, effort
+    ("output_config effort low", "output_config", "low"),
+    ("output_config effort high", "output_config", "high"),
+    ("output_config effort max", "output_config", "max"),
 ]
-OPENAI_CODING = "https://api.z.ai/api/coding/paas/v4"
 
 
 def _budget(cfg: AIConfig) -> harness.Budget:
@@ -59,37 +59,19 @@ def run(cfg: AIConfig) -> list[dict]:
     model = cfg.model_for("triage")
     budget = _budget(cfg)
     rows = []
-    for label, api, extra in VARIANTS:
+    for label, field, effort in VARIANTS:
         start = time.monotonic()
-        row = {"variant": label, "status": "", "output": 0, "reasoning": "", "seconds": 0, "items": 0}
+        row = {"variant": label, "status": "", "output": 0, "seconds": 0, "items": 0}
         stop = budget.allow()
         if stop:
             row["status"] = f"deferred: {stop}"
             rows.append(row)
             continue
         try:
-            if api == "anthropic":
-                auth = {"authorization": f"Bearer {cfg.api_key}"} if cfg.auth == "bearer" else {"x-api-key": cfg.api_key}
-                body = {"model": model, "max_tokens": 16000, "system": [{"type": "text", "text": prompt.system}],
-                        "messages": [{"role": "user", "content": prompt.user}], **extra}
-                data = providers._post(f"{cfg.base_url.rstrip('/')}/v1/messages",
-                                       {**auth, "anthropic-version": "2023-06-01"}, body, cfg.timeout_s)
-                budget.record_calls("probe-effort", "probe", model, 1, providers._usage("anthropic", data.get("usage") or {}))
-                text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-                usage = data.get("usage") or {}
-                row["output"] = usage.get("output_tokens", 0)
-                row["status"] = data.get("stop_reason", "")
-            else:
-                body = {"model": model, "max_tokens": 16000,
-                        "messages": [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}], **extra}
-                data = providers._post(f"{OPENAI_CODING}/chat/completions", {"authorization": f"Bearer {cfg.api_key}"}, body, cfg.timeout_s)
-                budget.record_calls("probe-effort", "probe", model, 1, providers._usage("openai", data.get("usage") or {}))
-                choice = (data.get("choices") or [{}])[0]
-                text = (choice.get("message") or {}).get("content") or ""
-                usage = data.get("usage") or {}
-                row["output"] = usage.get("completion_tokens", 0)
-                row["reasoning"] = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", "")
-                row["status"] = choice.get("finish_reason", "")
+            reply = providers.complete(replace(cfg, effort_field=field), prompt.system, prompt.user, max_tokens=16000,
+                                       model=model, effort=effort)
+            budget.record_calls("probe-effort", "probe", model, 1, reply.usage)
+            text, row["output"], row["status"] = reply.text, reply.usage.get("output", 0), reply.stop
             parsed, errors = parse_reply(task, text)
             row["items"] = len(parsed["items"]) if parsed else 0
             for item in (parsed or {}).get("items", []):

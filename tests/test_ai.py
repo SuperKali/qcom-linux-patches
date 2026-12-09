@@ -480,7 +480,7 @@ def test_agent_runs_tools_until_the_model_answers(tmp_path, monkeypatch):
         return {"stop_reason": "end_turn", "usage": {"input_tokens": 20, "output_tokens": 7},
                 "content": [{"type": "text", "text": '{"ok": true}'}]}
 
-    monkeypatch.setattr(agent, "_post", fake_post)
+    monkeypatch.setattr(providers, "_post", fake_post)
     cfg = AIConfig(mode="ci", model="m", api="anthropic")
     monkeypatch.setenv(cfg.api_key_env, "k")
     reply = agent.complete(cfg, "sys", "user", tools=agent.Toolbox(tmp_path), max_turns=4, allow=lambda n: None)
@@ -566,8 +566,7 @@ def _text(text):
 
 
 def _scripted(monkeypatch, *answers):
-    """agent._post answering in order, an Exception instance is raised. Returns the bodies sent."""
-    from qlp.ai import agent
+    """providers._post answering in order, an Exception instance is raised. Returns the bodies sent."""
 
     sent, queue = [], list(answers)
 
@@ -577,7 +576,7 @@ def _scripted(monkeypatch, *answers):
         if isinstance(a, Exception):
             raise a
         return a
-    monkeypatch.setattr(agent, "_post", fake)
+    monkeypatch.setattr(providers, "_post", fake)
     return sent
 
 
@@ -775,7 +774,7 @@ def test_a_reply_that_does_not_parse_gets_one_more_turn_not_a_new_loop(agent_env
     assert out.status == "ok" and out.calls == 3 and len(sent) == 3
     last = sent[2]
     assert last["tool_choice"] == {"type": "none"} and len(last["messages"]) == 5
-    assert "JSON object only" in last["messages"][-1]["content"]
+    assert "JSON object only" in last["messages"][-1]["content"][-1]["text"]
 
 
 def test_schema_fits_long_fields_and_lists_but_keeps_enum_errors():
@@ -1101,3 +1100,39 @@ def test_cached_reviews_do_not_build_the_prompt_diff(tmp_path, monkeypatch):
     calls.clear()
     out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
     assert calls == [] and len(out) == 3
+
+
+def test_the_tool_loop_sends_the_same_request_as_a_single_call(monkeypatch, tmp_path):
+    from qlp.ai import agent
+
+    sent = _scripted(monkeypatch, _tool_use(), _text('{"ok": 1}'))
+    cfg = AIConfig(mode="ci", model="m", effort_field="reasoning_effort", thinking="disabled")
+    monkeypatch.setenv(cfg.api_key_env, "k")
+    box = agent.Toolbox(_git_tree(tmp_path, {"a.c": "int helper;\n"}))
+    reply = agent.complete(cfg, "sys", "prompt", tools=box, max_turns=3, allow=lambda n: None, effort="high")
+    first, second = sent
+    assert first["system"][0]["cache_control"] == {"type": "ephemeral"} and first["reasoning_effort"] == "high"
+    assert first["thinking"] == {"type": "disabled"} and "output_config" not in first
+    marks = [b for m in second["messages"] for b in m["content"] if isinstance(b, dict) and "cache_control" in b]
+    assert len(marks) == 1 and marks[0] is second["messages"][-1]["content"][-1]
+    assert reply.stop == "end_turn" and reply.calls == 2
+
+
+def test_no_cache_marks_when_prompt_caching_is_off():
+    body = providers.anthropic_body(AIConfig(prompt_cache=False), "m", "s", [{"role": "user", "content": "u"}], 10, tools=[{"name": "x"}])
+    assert "cache_control" not in body["system"][0] and body["messages"] == [{"role": "user", "content": "u"}]
+
+
+def test_the_probe_goes_through_the_shared_client(monkeypatch, tmp_path):
+    from qlp import aiprobe
+
+    calls = []
+
+    def fake(cfg, system, user, max_tokens=0, model=None, thinking=None, effort=None):
+        calls.append((cfg.effort_field, effort))
+        return providers.Reply(text="{}", model="m", usage={"output": 7}, stop="end_turn")
+    monkeypatch.setattr(providers, "complete", fake)
+    monkeypatch.setattr(aiprobe, "STATE", tmp_path)
+    rows = aiprobe.run(AIConfig(mode="ci", model="m", effort_field="reasoning_effort"))
+    assert calls == [("output_config", "low"), ("output_config", "high"), ("output_config", "max")]
+    assert [r["output"] for r in rows] == [7, 7, 7] and rows[0]["status"].startswith("end_turn")
