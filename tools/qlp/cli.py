@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .armbian import ArmbianRepo
+from .armbian import ArmbianRepo, parse_family_conf
 from .importer import export_family, import_family, load_lock, roundtrip_diff
 from .layout import all_families
 from . import log
@@ -47,7 +47,12 @@ def cmd_export(a: argparse.Namespace) -> int:
         details += changed
         from .importer import ahead
         lock = load_lock(fam, raw=True)
-        moved += [f"{lock['family_conf']}: set KERNELBRANCH=\"{ours}\" for {t} (now {theirs})" for t, (theirs, ours) in ahead(fam, lock).items()]
+        conf = Path(a.dest) / lock["family_conf"]
+        dest = parse_family_conf(conf.read_text()) if conf.is_file() else None
+        for t, (theirs, ours) in ahead(fam, lock).items():
+            now = dest.resolve(t).get("KERNELBRANCH", theirs) if dest and t in dest.branches else theirs
+            if now != ours:  # the lock is from the last import, the checkout may already carry the new base
+                moved.append(f"{lock['family_conf']}: set KERNELBRANCH=\"{ours}\" for {t} (now {now})")
     r.print()
     for m in moved:
         log.warn(f"the patches are refreshed for a newer base, {m}")
