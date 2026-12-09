@@ -172,7 +172,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `./qlp export --dest <checkout>` | Write the files back into an armbian/build checkout |
 | `./qlp reconcile --armbian <clone>` | Show what changed in armbian/build since the last import, `--write` to take it |
 | `./qlp apply-check` | Apply each series on its base with GNU `patch -N`, as Armbian does |
-| `./qlp docs` | Refresh the board table in this README |
+| `./qlp edit <family>/<target>` | Kernel tree with the series as git commits, to change patches with git |
+| `./qlp save <family>/<target>` | Write the commits of the edit tree back to the patch files |
+| `./qlp build <family>/<target>` | Build Image, modules and device trees with the target's kernel.config |
+| `./qlp docs` | Refresh the board table in this README and `.github/CODEOWNERS` |
 | `./qlp ai` | Show the AI settings and prompt sizes |
 | `./qlp labels` | Show the PR labels, `--repo` to sync them |
 | `./qlp lint-prose <file>` | Check text for em dashes, semicolons, emoji and chatbot wording |
