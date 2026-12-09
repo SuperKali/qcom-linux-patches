@@ -34,6 +34,7 @@ class Reply:
     calls: int = 1       # provider calls behind this reply, more than one when the model used tools
     tool_log: list = field(default_factory=list)
     messages: list = field(default_factory=list)  # whole conversation of a tool loop, for one more turn
+    stop: str = ""       # stop reason as the provider sent it
 
 
 RETRY_WAITS = (15, 30, 60, 120, 240)  # seconds, about 8 minutes in all before the task waits for the next run
@@ -100,51 +101,89 @@ def _usage(api: str, u: dict) -> dict:
             "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)}
 
 
-def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, model: str | None = None,
-             thinking: str | None = None, effort: str | None = None) -> Reply:
+def _thinking(cfg: AIConfig, thinking: str | None) -> str:
+    return thinking or (cfg.thinking if isinstance(cfg.thinking, str) else "default")
+
+
+def _cache_last(messages: list[dict]) -> list[dict]:
+    """The conversation with a cache mark on its newest block, so the next turn of a tool loop reads the earlier
+    turns from the cache. Earlier marks are dropped: the API takes at most four."""
+    out = []
+    for i, m in enumerate(messages):
+        content = m["content"]
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+        blocks = [{k: v for k, v in b.items() if k != "cache_control"} if isinstance(b, dict) else b for b in blocks]
+        if i == len(messages) - 1 and blocks and isinstance(blocks[-1], dict):
+            blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+        out.append({**m, "content": blocks})
+    return out
+
+
+def anthropic_body(cfg: AIConfig, model: str, system: str, messages: list[dict], max_tokens: int, *,
+                   thinking: str | None = None, effort: str | None = None, tools: list[dict] | None = None) -> dict:
+    """The one Messages API request every caller sends: single calls, tool loops and the probe."""
+    sys_block = {"type": "text", "text": system}
+    if cfg.prompt_cache:
+        sys_block["cache_control"] = {"type": "ephemeral"}  # tools come before the system prompt, this mark covers both
+    body = {"model": model, "max_tokens": max_tokens, "system": [sys_block],
+            "messages": _cache_last(messages) if cfg.prompt_cache and tools else messages}
+    if tools:
+        body["tools"] = tools
+    mode = _thinking(cfg, thinking)
+    if mode == "disabled":
+        body["thinking"] = {"type": "disabled"}
+    elif mode == "enabled":
+        body["thinking"] = {"type": "enabled", "budget_tokens": max(1024, max_tokens // 2)}
+    if effort and effort != "default":
+        if cfg.effort_field == "output_config":
+            body["output_config"] = {"effort": effort}
+        else:
+            body["reasoning_effort"] = effort
+    return body
+
+
+def anthropic_send(cfg: AIConfig, body: dict) -> dict:
+    auth = {"x-api-key": cfg.api_key} if cfg.auth == "x-api-key" else {"authorization": f"Bearer {cfg.api_key}"}
+    return _post(f"{cfg.base_url.rstrip('/')}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers},
+                 body, cfg.timeout_s, deadline=run_deadline(cfg))
+
+
+def check(cfg: AIConfig, model: str | None) -> str:
     if not cfg.api_key:
         raise ProviderError(f"{cfg.api_key_env} is not set")
     model = model or cfg.model
-    thinking = thinking or (cfg.thinking if isinstance(cfg.thinking, str) else "default")
     if not model:
         raise ProviderError("no model configured, set model in ai.yaml or QLP_AI_MODEL")
+    return model
+
+
+def complete(cfg: AIConfig, system: str, prompt: str, max_tokens: int = 4000, model: str | None = None,
+             thinking: str | None = None, effort: str | None = None) -> Reply:
+    model = check(cfg, model)
     start = time.monotonic()
-    base = cfg.base_url.rstrip("/")
     if cfg.api == "anthropic":
-        auth = {"x-api-key": cfg.api_key} if cfg.auth == "x-api-key" else {"authorization": f"Bearer {cfg.api_key}"}
-        sys_block = {"type": "text", "text": system}
-        if cfg.prompt_cache:
-            sys_block["cache_control"] = {"type": "ephemeral"}
-        body = {"model": model, "max_tokens": max_tokens, "system": [sys_block], "messages": [{"role": "user", "content": prompt}]}
-        if thinking == "disabled":
-            body["thinking"] = {"type": "disabled"}
-        elif thinking == "enabled":
-            body["thinking"] = {"type": "enabled", "budget_tokens": max(1024, max_tokens // 2)}
-        if effort and effort != "default":
-            if cfg.effort_field == "output_config":
-                body["output_config"] = {"effort": effort}
-            else:
-                body["reasoning_effort"] = effort
-        data = _post(f"{base}/v1/messages", {**auth, "anthropic-version": "2023-06-01", **cfg.extra_headers}, body, cfg.timeout_s,
-                     deadline=run_deadline(cfg))
+        data = anthropic_send(cfg, anthropic_body(cfg, model, system, [{"role": "user", "content": prompt}], max_tokens,
+                                                  thinking=thinking, effort=effort))
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-        truncated = data.get("stop_reason") == "max_tokens"
+        stop = data.get("stop_reason") or ""
+        truncated = stop == "max_tokens"
         reasoning = "".join(b.get("thinking", "") for b in data.get("content", []) if b.get("type") == "thinking")
     else:
         body = {"model": model, cfg.max_tokens_field: max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         if cfg.json_mode:
             body["response_format"] = {"type": "json_object"}
-        if thinking in ("disabled", "enabled"):
-            body["thinking"] = {"type": thinking}
+        mode = _thinking(cfg, thinking)
+        if mode in ("disabled", "enabled"):
+            body["thinking"] = {"type": mode}
         if effort and effort != "default":
             body["reasoning_effort"] = effort
-        data = _post(f"{base}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers}, body, cfg.timeout_s,
-                     deadline=run_deadline(cfg))
+        data = _post(f"{cfg.base_url.rstrip('/')}/chat/completions", {"authorization": f"Bearer {cfg.api_key}", **cfg.extra_headers},
+                     body, cfg.timeout_s, deadline=run_deadline(cfg))
         choice = (data.get("choices") or [{}])[0]
         text = (choice.get("message") or {}).get("content") or ""
-        truncated = choice.get("finish_reason") == "length"
+        stop = choice.get("finish_reason") or ""
+        truncated = stop == "length"
         reasoning = (choice.get("message") or {}).get("reasoning_content") or ""
     return Reply(text=text, model=data.get("model", model), usage=_usage(cfg.api, data.get("usage") or {}),
-                 duration_s=round(time.monotonic() - start, 1), truncated=truncated,
-                 reasoning=reasoning)
+                 duration_s=round(time.monotonic() - start, 1), truncated=truncated, reasoning=reasoning, stop=stop)

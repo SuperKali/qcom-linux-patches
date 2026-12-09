@@ -202,9 +202,9 @@ def cmd_ai_probe(a: argparse.Namespace) -> int:
         return 0 if row["status"] == "ok" and row["lookups"] else 1
     rows = run(cfg)
     t = Report("Reasoning settings compared on the same 5-commit batch",
-               ["Variant", "Result", "Output tokens", "Reasoning", "Seconds", "Items"], right=("Output tokens", "Seconds"))
+               ["Variant", "Result", "Output tokens", "Seconds", "Items"], right=("Output tokens", "Seconds"))
     for r in rows:
-        t.add(r["variant"], r["status"], r["output"], r["reasoning"], r["seconds"], f"{r['items']}/5")
+        t.add(r["variant"], r["status"], r["output"], r["seconds"], f"{r['items']}/5")
     t.print()
     return 0
 
