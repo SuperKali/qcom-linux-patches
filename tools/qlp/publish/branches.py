@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import log
@@ -39,6 +40,23 @@ def fetch_main(push_url: str) -> None:
 def fetch(branch: str, push_url: str) -> bool:
     """The branch as it is on GitHub, False when it does not exist."""
     return _try("fetch", "-q", push_url, f"+refs/heads/{branch}:{remote(branch)}").returncode == 0
+
+
+@contextmanager
+def home():
+    """Put the checkout back on the commit it started from: later steps of the job, and the post steps of local
+    actions, read files from it."""
+    head = _try("rev-parse", "HEAD").stdout.strip()
+    name = _try("symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    try:
+        yield
+    finally:
+        if head and _try("rev-parse", "HEAD").stdout.strip() != head:
+            _try("reset", "-q", "--hard")
+            _try("clean", "-q", "-fd", "--", "families", "decisions")
+            r = _try("switch", "-q", name) if name else _try("switch", "-q", "--detach", head)
+            if r.returncode != 0:
+                log.warn(f"could not go back to {name or head[:12]}: {r.stderr.strip()}")
 
 
 def start(branch: str, write: dict[Path, bytes]) -> None:

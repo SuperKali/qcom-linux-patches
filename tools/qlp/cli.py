@@ -10,6 +10,7 @@ from .armbian import ArmbianRepo
 from .importer import export_family, import_family, load_lock, roundtrip_diff
 from .layout import all_families
 from . import log
+from .publish import branches
 from .report import Report, console
 
 APPLY_NOTE = "Only the family series is applied. Armbian also applies extra driver patches first."
@@ -76,7 +77,8 @@ def cmd_reconcile(a: argparse.Namespace) -> int:
         for f in res.facts:
             console.print(f"  [dim]{res.family}[/] setting  {f}")
     if a.push_url:
-        reconcile.open_pr(results, a.push_url)
+        with branches.home():
+            reconcile.open_pr(results, a.push_url)
     elif a.write:
         for res in results:
             reconcile.apply(res)
@@ -250,7 +252,8 @@ def cmd_access_check(a: argparse.Namespace) -> int:
 def cmd_access_report(a: argparse.Namespace) -> int:
     from .access import publish
 
-    publish(Path(a.report).resolve(), a.push_url, a.log_url or None)
+    with branches.home():
+        publish(Path(a.report).resolve(), a.push_url, a.log_url or None)
     return 0
 
 
@@ -397,7 +400,7 @@ def cmd_track(a: argparse.Namespace) -> int:
 def cmd_pr(a: argparse.Namespace) -> int:
     from .pr import open_or_update
 
-    with log.group("Open or update the pull requests"):
+    with log.group("Open or update the pull requests"), branches.home():
         open_or_update(a.json, a.log_url or None, a.push_url)
     return 0
 
