@@ -7,4 +7,3 @@ unidecode == 1.4.0
 PyYAML == 6.0.4
 rich == 15.0.0
 Pygments == 2.21.0
-pytest == 8.4.2

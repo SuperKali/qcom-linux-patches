@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest == 8.4.2
+ruff == 0.17.6
+actionlint-py == 1.7.12.25
