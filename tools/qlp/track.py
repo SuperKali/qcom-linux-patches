@@ -531,7 +531,10 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             log_lines = git("log", "--format=%H %s", f"{base_sha}..{series}", cwd=work).splitlines()
             old = {l.split(" ", 2)[2]: l.split(" ", 1)[0] for l in log_lines if l.split(" ", 2)[1:2] == ["patch:"]}
             with log.group(f"Prepare the series for {job[2]}"):
-                plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe)
+                kept, gone = bump.from_branch(family, target) if bump.fetch_open(family, target) else ({}, set())
+                if kept or gone:
+                    log.info(f"the open pull request already changed {', '.join(kept) or '-'} and dropped {', '.join(gone) or '-'}")
+                plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe, kept, gone)
             res.bump = asdict(plan)
             res.notes.append(f"{plan.kind}: {plan.summary()}")
     except Exception as e:

@@ -83,6 +83,7 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
 
 
 _hide = log.hide
+ROW = re.compile(r"^\| `([^`]+\.patch)` \|.*\|$", re.M)
 
 
 def _git(*args: str, env: dict | None = None) -> str:
@@ -170,7 +171,7 @@ def groups_of(res: dict) -> list[dict]:
 
 
 def _open(fam: str, tgt: str) -> dict[str, dict]:
-    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,labels,isDraft") or "[]")
+    rows = json.loads(_gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,labels,isDraft,body") or "[]")
     mine = f"bot/{fam}-{tgt}"
     return {r["headRefName"]: r for r in rows if r["headRefName"] == mine or r["headRefName"].startswith(mine + "/")}
 
@@ -352,7 +353,8 @@ def bump_body(res: dict, log_url: str | None) -> str:
         out += [f"- `{f}`: {_esc(why)}" for f, why in b["manual"].items()]
     if b["resolved"]:
         out += ["", "| Rebased | How | Confidence | Notes |", "|:--|:--|:--|:--|"]
-        out += [f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(' '.join(r['notes'])) or '-'} |" for f, r in b["resolved"].items()]
+        out += [r.get("row") or f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(' '.join(r['notes'])) or '-'} |"
+                for f, r in b["resolved"].items()]
     for key, title in (("drop", "Dropped"), ("refresh", "Refreshed")):
         if b[key]:
             out += ["", f"<details><summary>{title} ({n(key)})</summary>", ""] + [f"- `{f}`" for f in b[key]] + ["", "</details>"]
@@ -373,19 +375,33 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
             _close(existing["number"], "Already on the newest release.")
         return ""
     archive = target_dir(fam, tgt) / "archive"
+    rows = {m.group(1): m.group(0) for m in ROW.finditer((existing or {}).get("body") or "")}
+    for f, r in b["resolved"].items():  # a rebase reused from the branch keeps what the pull request said about it
+        if r["how"] == "previous run" and f in rows:
+            r["row"] = rows[f]
+        elif r["how"] == "by hand":
+            r["notes"] = [f"pushed to this branch by {r['by'].split(' <')[0]}"]
     _from_main(branch, push_url, {})
     new = b["to"]
     if b["drop"]:
         _git("rm", "-q", "--ignore-unmatch", *[str((archive / f).relative_to(REPO_ROOT)) for f in b["drop"]])
         if _staged():
             _git("commit", "-q", "-m", f"families/{fam}: drop the patches {new} already carries", "--trailer", SOB)
-    for key, msg in (("refresh", f"families/{fam}: refresh the patches that apply with fuzz on {new}"),
-                     ("resolved", f"families/{fam}: rebase {_n(len(b['resolved']), 'patch', 'patches')} on {new}")):
-        for f, v in b[key].items():
+    rebased = {f: r for f, r in b["resolved"].items() if r["how"] != "by hand"}
+    for key, items, msg in (("refresh", b["refresh"], f"families/{fam}: refresh the patches that apply with fuzz on {new}"),
+                            ("resolved", rebased, f"families/{fam}: rebase {_n(len(rebased), 'patch', 'patches')} on {new}")):
+        for f, v in items.items():
             (archive / f).write_text(v if isinstance(v, str) else v["text"])
             _git("add", str((archive / f).relative_to(REPO_ROOT)))
         if _staged():
             _git("commit", "-q", "-m", msg, "--trailer", SOB)
+    for f, r in b["resolved"].items():  # a fix made by hand on the branch keeps its author, so the next run sees it again
+        if r["how"] == "by hand":
+            (archive / f).write_text(r["text"])
+            _git("add", str((archive / f).relative_to(REPO_ROOT)))
+            if _staged():
+                _git("commit", "-q", f"--author={r['by']}", "-m", f"families/{fam}: rebase {f.split('-', 1)[0]} on {new} by hand",
+                     "--trailer", SOB)
     path = REPO_ROOT / "families" / fam / BASE_NAME
     bases = {**load_base(fam), tgt: f"tag:{new}"}
     if b.get("kind") != "refresh":
@@ -397,7 +413,7 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
             _git("commit", "-q", "-m", f"families/{fam}: move {tgt} to {new}", "--trailer", SOB)
     changed = _push(branch, push_url, existing)
     states = {"needs-human"} if b["manual"] else set()
-    if any(r["how"] == "AI" for r in b["resolved"].values()):
+    if any(r["how"] == "AI" or "| AI |" in r.get("row", "") for r in b["resolved"].values()):
         states.add("ai-resolved")
     labels = labels_for("bump", fam, tgt, {"stable"}, states)
     title = f"{fam}/{tgt}: refresh the patches for {new}" if b.get("kind") == "refresh" else f"{fam}/{tgt}: move to {new}"

@@ -112,3 +112,47 @@ def test_refresh_body_keeps_kernelbranch():
     text = pr.bump_body(res, None)
     assert text.startswith("Refreshes edge for linux-7.3.y, now at v7.3.9. 1 patch that applied with fuzz is refreshed.")
     assert "KERNELBRANCH stays as it is" in text and "draft" not in text
+
+
+def test_a_bump_reuses_what_its_open_branch_already_did(tmp_path, monkeypatch):
+    from qlp import bump
+    work = tmp_path / "work"
+    arch = work / "families" / "f" / "targets" / "edge" / "archive"
+    arch.mkdir(parents=True)
+    _git(tmp_path, "init", "-q", "-b", "main", str(work))
+    for n in ("0001-ai", "0002-hand", "0003-later", "0004-gone"):
+        (arch / f"{n}.patch").write_text(f"{n} v1\n")
+    _git(work, "add", "."), _git(work, "commit", "-qm", "series")
+    _git(work, "switch", "-qc", "bump")
+    (arch / "0001-ai.patch").write_text("0001-ai rebased by the bot\n")
+    (arch / "0003-later.patch").write_text("0003-later rebased by the bot\n")
+    (arch / "0004-gone.patch").unlink()
+    sp.run(["git", "-c", "user.name=qlp[bot]", "-c", "user.email=b@b", "commit", "-qam", "bot"], cwd=work, check=True)
+    (arch / "0002-hand.patch").write_text("0002-hand fixed\n")
+    sp.run(["git", "-c", "user.name=SuperKali", "-c", "user.email=hello@superkali.me", "commit", "-qam", "fix"], cwd=work, check=True)
+    _git(work, "switch", "-q", "main")
+    (arch / "0003-later.patch").write_text("0003-later v2 on main\n")  # main moved after the branch was built: main wins
+    (arch / "0005-new.patch").write_text("0005-new\n")  # added on main, not dropped by the branch
+    _git(work, "add", "."), _git(work, "commit", "-qm", "main moves")
+    monkeypatch.setattr(bump, "REPO_ROOT", work)
+    monkeypatch.setattr(bump, "target_dir", lambda f, t: work / "families" / f / "targets" / t)
+    kept, gone = bump.from_branch("f", "edge", ref="bump", main="main")
+    assert kept == {"0001-ai.patch": {"text": "0001-ai rebased by the bot\n", "by": ""},
+                    "0002-hand.patch": {"text": "0002-hand fixed\n", "by": "SuperKali <hello@superkali.me>"}}
+    assert gone == {"0004-gone.patch"}
+
+
+def test_a_reused_rebase_keeps_its_row_and_a_fix_by_hand_names_its_author(monkeypatch):
+    old_body = "| Rebased | How | Confidence | Notes |\n|:--|:--|:--|:--|\n| `0018-x.patch` | AI | high | kept the new error paths |\n"
+    res = {"family": "f", "target": "edge", "bump": {"to": "v7.3.8", "base": "tag:v7.3.1", "kind": "bump", "ref": "tag:v7.3.8",
+           "drop": [], "refresh": {}, "manual": {}, "resolved": {
+               "0018-x.patch": {"text": "a", "how": "previous run", "by": "", "notes": [], "confidence": "-"},
+               "0046-y.patch": {"text": "b", "how": "by hand", "by": "SuperKali <hello@superkali.me>", "notes": [], "confidence": "-"}}}}
+    seen = {}
+    monkeypatch.setattr(pr, "_from_main", lambda *a: (_ for _ in ()).throw(StopIteration))
+    try:
+        pr._bump(res, "bot/f-edge/bump", {"number": 35, "body": old_body}, "url", None)
+    except StopIteration:
+        seen["body"] = pr.bump_body(res, None)
+    assert "| `0018-x.patch` | AI | high | kept the new error paths |" in seen["body"]
+    assert "| `0046-y.patch` | by hand | - | pushed to this branch by SuperKali |" in seen["body"]

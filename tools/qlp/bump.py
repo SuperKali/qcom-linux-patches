@@ -22,7 +22,7 @@ import git as gitpython
 from . import log, watch
 from .apply import apply_series
 from .gitops import fetch_base, worktree
-from .layout import target_dir
+from .layout import REPO_ROOT, target_dir
 
 sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
 from common.patching_utils import export_commit_as_patch  # noqa: E402
@@ -159,12 +159,47 @@ def _clean(work: Path) -> None:
     _git(work, "clean", "-q", "-fd")
 
 
+BUMP_REF, MAIN_REF = "refs/qlp/bump", "refs/qlp/main"
+
+
+def fetch_open(family: str, target: str) -> bool:
+    """The branch of the open bump pull request and main, when there is one, for from_branch()."""
+    r = subprocess.run(["git", "fetch", "-q", "--depth=50", "origin", f"+refs/heads/bot/{family}-{target}/bump:{BUMP_REF}",
+                        f"+refs/heads/main:{MAIN_REF}"], cwd=REPO_ROOT, capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def _out(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True)
+
+
+def from_branch(family: str, target: str, ref: str = BUMP_REF, main: str = MAIN_REF) -> tuple[dict[str, dict], set[str]]:
+    """What the open bump pull request already did: patches it changed and patches it dropped. A patch main touched
+    since the branch was built is left out, main wins. Reusing them keeps the branch stable from one run to the next,
+    saves AI calls, and keeps a fix someone pushed by hand: "by" is its author when that is not the bot."""
+    base = _out("merge-base", main, ref).stdout.strip()
+    if not base:
+        return {}, set()
+    rel = str((target_dir(family, target) / "archive").relative_to(REPO_ROOT))
+    kept, gone = {}, set()
+    for line in _out("diff", "--name-status", base, ref, "--", rel).stdout.splitlines():
+        status, _, path = line.partition("\t")
+        if not path.endswith(".patch") or _out("show", f"{base}:{path}").stdout != _out("show", f"HEAD:{path}").stdout:
+            continue
+        if status == "D":
+            gone.add(Path(path).name)
+        elif status == "M":
+            who = _out("log", "-1", "--format=%an <%ae>", f"{base}..{ref}", "--", path).stdout.strip()
+            kept[Path(path).name] = {"text": _out("show", f"{ref}:{path}").stdout, "by": "" if "[bot]" in who else who}
+    return kept, gone
+
+
 def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str, old_series: dict[str, str], identity: dict,
-            resolve=None, safe=lambda t: t) -> BumpPlan:
+            resolve=None, safe=lambda t: t, kept: dict[str, dict] | None = None, gone: set[str] | None = None) -> BumpPlan:
     """Rebuild the series on to_ref (release `to`). old_series maps a patch name to its commit on base.
 
     resolve(name, patch_text, files, old_base, new_base) returns (status, merged files, notes, confidence) or None
-    when the AI is not there. safe() is applied to every exported text (mbox escaping)."""
+    when the AI is not there. safe() is applied to every exported text (mbox escaping). kept and gone come from from_branch()."""
     archive = target_dir(family, target) / "archive"
     plan = BumpPlan(to=to, base=base, kind=kind, ref=to_ref)
     wt = worktree(f"bump-{family}-{target}", fetch_base(None, to_ref))
@@ -191,6 +226,19 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         if rev.returncode == 0 or rp.returncode == 0:
             plan.drop.append(file)
             return
+        if file in (gone or set()):  # the pull request dropped it already, the AI said the release carries it
+            plan.drop.append(file)
+            return
+        prev = (kept or {}).get(file)
+        if prev:
+            fixed = subprocess.run(["patch", "-p1", "-N", "--batch", "-s"], cwd=wt, input=prev["text"], capture_output=True,
+                                   text=True)
+            if fixed.returncode == 0:
+                _commit_as(wt, patch, identity)
+                plan.resolved[file] = {"text": prev["text"], "how": "by hand" if prev["by"] else "previous run",
+                                       "by": prev["by"], "notes": [], "confidence": "-"}
+                return
+            _clean(wt)
         old = old_series.get(name)
         if not old:
             plan.manual[file] = "does not apply and its old commit is unknown"
