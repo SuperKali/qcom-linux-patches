@@ -19,7 +19,6 @@ from .ai.config import AIConfig
 from .ai.tasks import Task
 
 MAX_DIFF_LINES = 600
-MAX_TOOLS_PER_TURN = 3
 STYLE = {"keep-ours": "green", "take-theirs": "yellow", "merge-both": "cyan", "unsure": "red"}
 DEFERRED = False  # set when a comparison deferred: the rest of this run is skipped, check it after explain returns None
 _CALLS = [0]      # calls spent on comparisons in this run
@@ -60,7 +59,7 @@ def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family
     task = Task("T8", prompt_version=cfg.prompt_version, id=f"compare-{family}-{name}", fields=fields,
                 meta={"effort": cfg.effort_for("compare"), "max_tokens": cfg.max_output_tokens.get("compare", 16000),
                       "key_fields": key, "max_turns": cfg.compare_tool_turns, "max_calls": left,
-                      "max_tools_per_turn": MAX_TOOLS_PER_TURN})
+                      "max_tools_per_turn": cfg.max_tools_per_turn})
     tools = Toolbox(ctx["work"], ctx["vendor_range"], web_tools(cfg), cfg.web_calls_per_run, ctx["series"], ctx["armbian_dir"]) \
         if cfg.api == "anthropic" else None
     res = harness.run(task, cfg, state, tools=tools)

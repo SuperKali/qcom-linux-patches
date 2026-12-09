@@ -271,9 +271,6 @@ def _bump_plan(family: str, target: str, job: tuple, old: dict[str, str], kept: 
     return plan
 
 
-BUMP_AI_CALLS = 5
-
-
 def _resolver(family: str, target: str):
     """Task T3 for a patch that git cannot merge on the new base. None when the AI is off."""
     from .ai import harness
@@ -282,7 +279,7 @@ def _resolver(family: str, target: str):
     cfg = ai_config()
     if not (cfg.mode == "ci" and cfg.api_key):
         return None
-    left = [BUMP_AI_CALLS]
+    left = [cfg.bump_max_calls]
 
     def resolve(name: str, patch_text: str, files: dict[str, str], old_base: str, new_base: str):
         if left[0] <= 0:

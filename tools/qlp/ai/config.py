@@ -30,6 +30,7 @@ class AIConfig:
     run_hours: float = 0                # stop asking after this many hours of a run, 0 for no limit
     review_tools: bool = False          # the review may grep and read our tree and search upstream
     max_tool_turns: int = 8             # provider calls one review may spend on lookups
+    max_tools_per_turn: int = 3         # lookups one turn of a review or comparison may run, the rest answer "limit reached"
     compare_max_calls: int = 20         # provider calls the file comparisons (T8) may spend in one run
     compare_tool_turns: int = 4         # lookup turns one comparison may spend
     web_tools: bool = False             # web search and web reader through the provider's MCP servers
@@ -39,7 +40,8 @@ class AIConfig:
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
     context_lines: int = 20             # lines around each conflict on the first try
     context_lines_retry: int = 80       # one retry when the model answers needs_context
-    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 6000, "triage": 4000, "review": 4000, "compare": 16000})
+    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 6000, "triage": 4000, "review": 4000, "compare": 16000,
+                                                             "triage_escalate": 16000, "review_escalate": 24000})
     max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
     thinking: object = "default"        # default | disabled | enabled, or a dict per schema name like models
@@ -50,6 +52,11 @@ class AIConfig:
     review_recheck: list = field(default_factory=lambda: ["block"])  # verdicts that get the second look
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = True              # T4 pull request descriptions, one call per new group
+    summary_max_calls: int = 40         # T4 calls per run, so descriptions never take the whole run budget
+    bump_max_calls: int = 5             # conflict resolutions (T3) one bump may ask for
+    triage_batch: int = 10              # commits per assessment call on the first pass
+    retry_days: int = 7                 # an answer that failed with the same inputs is asked again after this long
+    memo_days: int = 60                 # memo entries no run read for this long are pruned
     prompt_version: str = "v2"
     extra_headers: dict = field(default_factory=dict)
 

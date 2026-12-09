@@ -19,7 +19,6 @@ from .groups import Group, prefix
 
 MAX_MESSAGE = 1500
 MAX_COMMITS = 12
-MAX_CALLS = 40   # descriptions also count in the run budget, this keeps them from taking all of it
 
 
 TRAILER = re.compile(r"^[A-Za-z-]+: \S")
@@ -113,8 +112,8 @@ def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: 
     ailog.call_header()
     spent = 0
     for n, g in enumerate(groups, 1):
-        if spent >= MAX_CALLS:
-            log.info(f"{MAX_CALLS} description calls used, the other pull requests keep the plain description")
+        if spent >= cfg.summary_max_calls:
+            log.info(f"{cfg.summary_max_calls} description calls used, the other pull requests keep the plain description")
             break
         picks = [by_sha[s] for s in g.shas]
         commits = [_commit(c, work) if not (c.overlay or c.upstream_file) else
