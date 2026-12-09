@@ -85,7 +85,6 @@ class TrackResult:
     base: str
     candidates: list[Candidate] = field(default_factory=list)
     merges: list[str] = field(default_factory=list)
-    review_summary: str = ""
     build_seconds: float = 0.0
     extra_files: list[str] = field(default_factory=list)  # repo files the PR carries besides the patches
     problems: list[str] = field(default_factory=list)     # what went wrong this run, for the status issue
@@ -189,44 +188,38 @@ def _ignored(c: Candidate, target: str, rules: list[dict]) -> str | None:
     return None
 
 
-def board_dt(family: str, work: Path) -> tuple[set[str], set[str]]:
-    """Compatible strings and the device tree files of our boards (dts plus every included dtsi)."""
-    compats: set[str] = set()
+def boards_of(family: str, target: str) -> list[dict]:
+    """The boards of the family built from this target: a board with a targets list is left out of the others."""
+    return [b for b in load_family(family).get("boards", []) if target in b.get("targets", [target])]
+
+
+def board_dt(family: str, target: str, work: Path) -> set[str]:
+    """The device tree files of our boards: each dts plus every dtsi it includes."""
     seen: set[Path] = set()
 
     def scan(path: Path) -> None:
         if path in seen or not path.exists():
             return
         seen.add(path)
-        text = path.read_text(errors="replace")
-        compats.update(relevance.dts_compatibles(text))
-        for inc in re.findall(r'#include\s+"([^"]+\.dtsi)"', text):
+        for inc in re.findall(r'#include\s+"([^"]+\.dtsi)"', path.read_text(errors="replace")):
             scan(path.parent / inc)
 
-    for board in load_family(family).get("boards", []):
+    for board in boards_of(family, target):
         scan(work / "arch/arm64/boot/dts" / board["dtb"].replace(".dtb", ".dts"))
-    for dtso in (target_dir(family, "edge") / "archive" / "overlay").glob("*.dtso"):
-        compats.update(relevance.dts_compatibles(dtso.read_text(errors="replace")))
-    return compats, {str(p.relative_to(work)) for p in seen}
+    return {str(p.relative_to(work)) for p in seen}
 
 
 def full_config(family: str, target: str, work: Path) -> dict[str, str]:
     """Our kernel.config expanded with olddefconfig, so symbols on by default are visible."""
-    (work / ".config").write_text((target_dir(family, target) / "kernel.config").read_text())
-    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", "olddefconfig"), cwd=work, env=build.clean_env(),
-                       capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        raise RuntimeError(f"olddefconfig failed: {r.stderr.strip()[-300:]}")
-    return evidence.load_config(work / ".config")
+    return build.olddefconfig(work, (target_dir(family, target) / "kernel.config").read_text())
 
 
 def profile(family: str, target: str, base: str, chain: set[str], paths: list[str], work: Path | None = None) -> str:
     """What the AI knows about the boards: curated components, enabled device tree nodes, kernel, usual paths."""
     from .hwprofile import board_profile
 
-    fam = load_family(family)
     lines = [f"kernel: {target} branch on {base}"]
-    lines += [board_profile(family, b, work) for b in fam.get("boards", [])]
+    lines += [board_profile(family, b, work) for b in boards_of(family, target)]
     lines.append(f"usual paths for this family: {', '.join(paths)}")
     return "\n".join(lines)
 
@@ -311,7 +304,7 @@ def _split(res: TrackResult, applied: list, texts: dict[str, str], work: Path, s
             g.shas = [s for s in g.shas if by[s].status == "picked"]
         plan = [g for g in plan if g.shas]
     by = {c.sha: c for c in res.candidates}
-    boards = ", ".join(b.get("title", b["dtb"]) for b in fam.get("boards", []))
+    boards = ", ".join(b.get("title", b["dtb"]) for b in boards_of(family, target))
     describe.describe(plan, by, family, boards, work, cfg, REPO_ROOT / ".cache" / "ai")
     res.groups = [g.as_dict() for g in plan]
     rows = [[str(len(g.shas)), g.id, escape(g.title), g.described_by] for g in plan]
@@ -474,7 +467,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             res.notes.append(text)
             log.info(text)
     except Exception as e:
-        log.warn(f"version check failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
+        _problem(res, f"the version check failed: {log.redact(str(e))[:200]}")
 
     with log.group(f"Build our series on {lock['KERNELBRANCH']}"):
         base_sha = fetch_base(lock.get("KERNELSOURCE"), lock["KERNELBRANCH"])
@@ -517,9 +510,9 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         series = git("rev-parse", "HEAD", cwd=work)
         log.ok(f"{applied.applied} patches applied on {base_sha[:12]}, series commit {series[:12]}")
         ours = our_series(family, target)
-        compats, chain = board_dt(family, work)
+        chain = board_dt(family, target, work)
         config = full_config(family, target, work)
-        log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, {len(compats)} board compatibles, "
+        log.info(f"{len(ours['subjects'])} subjects, {len(ours['shas'])} cherry-picked shas, "
                  f"{len(chain)} DT files, {sum(1 for v in config.values() if v in ('y', 'm'))} config symbols on")
 
     try:  # a pinned tag moves to the newest release, a floating branch gets its patches refreshed: one pull request
@@ -538,7 +531,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             res.bump = asdict(plan)
             res.notes.append(f"{plan.kind}: {plan.summary()}")
     except Exception as e:
-        log.warn(f"bump preparation failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
+        _problem(res, f"the bump preparation failed: {log.redact(str(e))[:200]}")
 
     rules = load_decisions(family)
     archive_dir = target_dir(family, target) / "archive"
@@ -607,7 +600,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         try:
             with log.group(f"Sync the {ft['id']} overlays"):
                 ochanges, records = overlays.sync(ft, family, target)
-                errors = overlays.check(work, [b["dtb"] for b in fam.get("boards", [])], _overlay_target(target_dir(family, target)),
+                errors = overlays.check(work, [b["dtb"] for b in boards_of(family, target)], _overlay_target(target_dir(family, target)),
                                         ochanges) if check_build and build.available() else {}
                 git("checkout", "-q", "--detach", "--force", series, cwd=work)
                 git("clean", "-q", "-fd", cwd=work)
@@ -672,7 +665,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 res.notes.append(f"{len(up)} of our patches are in mainline after v{mm} and go away with the next major: "
                                  f"{', '.join(up)}")
     except Exception as e:
-        log.warn(f"mainline fixes scan failed: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
+        _problem(res, f"the mainline fixes scan failed: {log.redact(str(e))[:200]}")
 
     try:  # /skip and /take comments on the bot PR
         cmds = commands.read(family, target)
@@ -697,7 +690,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         _problem(res, f"the AI key {cfg.api_key_env} is not set, nothing was assessed or reviewed")
     prof = profile(family, target, lock["KERNELBRANCH"], chain, source.get("paths", []), work)
     ailog.section("AI assessment", f"{cfg.model_for('triage')} · {len(res.by('assess'))} commits the filters could not decide")
-    titles = ", ".join(b.get("title", b["dtb"]) for b in fam.get("boards", []))
+    titles = ", ".join(b.get("title", b["dtb"]) for b in boards_of(family, target))
     log.console.print(f"[dim]board profile:[/] {titles} · {sum(1 for l in prof.splitlines() if l.startswith('  - '))} components · "
                       f"{len(prof.splitlines())} lines, sent with every call")
     with log.group("Board profile sent to the AI"):
@@ -728,7 +721,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
 
     archive = target_dir(family, target) / "archive"
     queue = [c for c in res.by("picked") if not c.overlay and not c.kconfig]
-    dtbs = [b["dtb"] for b in fam.get("boards", [])]
+    dtbs = [b["dtb"] for b in boards_of(family, target)]
     applied: list = []
     for attempt in range(1, ROUNDS + 1):
         with log.group(f"Cherry-pick {len(queue)} commits onto our series (attempt {attempt})"):
@@ -753,12 +746,11 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
             ailog.section("AI review", f"{cfg.model_for('review')} · {len(applied)} backports · effort {cfg.effort_for('review')}, "
                           f"flagged ones again at {cfg.review_escalate}")
             try:
-                reviews, rsum = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai",
+                reviews, _ = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai",
                                        vendor_range=f"{vbase}..{vtip}")
             except Exception as e:  # the patches stay proposed without a review, the PR says so
                 _problem(res, f"the AI review stopped: {log.redact(str(e))[:300]}")
-                reviews, rsum = {}, ""
-            res.review_summary = rsum
+                reviews = {}
             for c, _ in applied:
                 rv = reviews.get(c.sha)
                 if rv:

@@ -59,7 +59,7 @@ def cmd_reconcile(a: argparse.Namespace) -> int:
     from . import reconcile
 
     results = []
-    r = Report(f"Changes made in armbian/build since the last import", ["Family", "Armbian", "Taken", "Merged", "Conflicts", "Settings"],
+    r = Report("Changes made in armbian/build since the last import", ["Family", "Armbian", "Taken", "Merged", "Conflicts", "Settings"],
                right=("Taken", "Merged", "Conflicts", "Settings"))
     for fam in _families(a.family):
         res = reconcile.family(Path(a.armbian), a.ref, fam)
@@ -213,9 +213,9 @@ def cmd_ai(a: argparse.Namespace) -> int:
     cfg = load_config()
     r = Report("AI settings", ["Setting", "Value"])
     for key in ("mode", "api", "base_url", "auth", "model", "max_calls_per_run", "max_calls_per_window", "window_hours", "max_prompt_kb",
-                "context_lines", "context_lines_retry", "prompt_cache", "summaries", "triage", "prompt_version"):
+                "context_lines", "context_lines_retry", "prompt_cache", "summaries", "prompt_version", "run_cap"):
         r.add(key, getattr(cfg, key))
-    for name in ("triage", "review", "resolve", "summary", "diagnose"):
+    for name in ("triage", "review", "resolve", "summary", "compare"):
         r.add(f"task {name}", f"{cfg.model_for(name)}, reasoning {cfg.thinking_for(name)}, effort {cfg.effort_for(name)}, "
                          f"up to {cfg.max_output_tokens.get(name, 4000)} output tokens")
     r.add("api key", f"{cfg.api_key_env} is {'set' if cfg.api_key else 'not set'}")

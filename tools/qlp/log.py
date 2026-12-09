@@ -105,11 +105,6 @@ def _annotate(kind: str, title: str, msg: str, file: str | None = None) -> None:
         sys.stdout.flush()
 
 
-def annotate(kind: str, title: str, msg: str) -> None:
-    """A GitHub warning or error annotation without a console line."""
-    _annotate(kind, title, msg)
-
-
 def safe(msg: str) -> Text:
     """Our messages carry rich markup, but they also embed build output, subjects and AI text that may contain
     brackets. A message that does not parse as markup is printed as plain text instead of crashing the run."""

@@ -44,13 +44,6 @@ targets:
         include: ['sc8280xp-*.dtso']
         exclude: ['*camx*']
 
-      - id: stable
-        kind: base-bump
-        branch: linux-7.3.y
-
-      - id: lore
-        kind: lore
-
   vendor:
     sources:
       - id: radxa

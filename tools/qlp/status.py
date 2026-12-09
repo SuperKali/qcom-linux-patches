@@ -67,7 +67,7 @@ def fingerprint(res: dict) -> str:
 
 
 def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) -> str:
-    fam, tgt = res["family"], res["target"]
+    fam = res["family"]
     cands = res.get("candidates", [])
     need = [c for c in cands if c["status"] in ("conflict", "maybe")]
     pending = [c for c in cands if c["status"] == "pending"]

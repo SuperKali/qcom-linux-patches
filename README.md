@@ -72,13 +72,11 @@ The AI helps where plain git gets stuck. It never decides on its own what gets m
 
 | Task | When it runs | What it returns |
 |:--|:--|:--|
-| T1 Cherry-pick conflict | an upstream commit conflicts with our series | the resolved hunks |
-| T2 Overlay merge | the vendor changed an overlay we also changed | the merged overlay |
 | T3 Base bump | one of our patches stops applying on a newer kernel | the refreshed patch, or "obsolete" |
-| T4 PR summary | optional, off by default | one line per commit, with risk and a test hint |
-| T5 Build failure | a backport applies but does not compile | likely cause, fix options, next steps |
+| T4 PR text | every new pull request | title, description, board test and risk |
 | T6 Relevance | every new commit that touches code we build or our device tree | take, skip or maybe, with the hardware it affects, kind, risk and dependencies |
 | T7 Review | backports that applied and built | ok, concern or block per patch, notes and a board test |
+| T8 Copy check | a followed file (ROCKNIX patch, overlay) differs from its upstream | why our copy differs and whether to keep it |
 
 Every answer also lists the problems it found, how to fix each one, and the tests worth running on the board. Those end up in the pull request.
 

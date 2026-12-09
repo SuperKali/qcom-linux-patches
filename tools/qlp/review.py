@@ -23,6 +23,7 @@ from .ai.harness import NEGATIVE_DAYS
 from .ai.tasks import Task, prompt_hash
 
 MIN_TOKENS = 16000    # one patch at high, reasoning included
+MAX_TOOLS_PER_TURN = 3  # lookups one turn may run, the rest answer "limit reached"
 SECOND_TOKENS = 24000
 FALLBACK = "low"     # effort for patches whose reply ran out of tokens, low answered 5 commits in 388 tokens in the probe
 MAX_DIFF_LINES = 1200
@@ -129,7 +130,8 @@ def _ask(n: str, key: str, batch: list, family: str, base: str, profile: str, bu
     patches = [{"sha": c.sha, "subject": c.subject, "hardware": (c.ai or {}).get("hardware", ""),
                 "reason": c.reason, "built": built.get(c.sha, []), "diff": diff} for c, diff, _ in batch]
     task = Task("T7", prompt_version=cfg.prompt_version, id=f"review-{family}-{batch[0][0].sha[:12]}-{len(batch)}",
-                meta={"shas": [c.sha for c, _, _ in batch], "effort": effort, "max_tokens": max_tokens},
+                meta={"shas": [c.sha for c, _, _ in batch], "effort": effort, "max_tokens": max_tokens,
+                      "max_tools_per_turn": MAX_TOOLS_PER_TURN},
                 fields={"FAMILY": family, "BASE": base, "PROFILE": profile, "PATCHES_JSON": json.dumps(patches, indent=1),
                         "TOOLS": TOOLS_ON if tools else TOOLS_OFF})
     res = harness.run(task, cfg, state, tools=tools)

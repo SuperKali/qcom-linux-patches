@@ -19,11 +19,12 @@ def armbian_repo():
 @pytest.fixture(autouse=True)
 def fresh_ai_counters():
     """The run budget and the log totals are per process, tests must not share them."""
-    from qlp import ailog
+    from qlp import ailog, compare
     from qlp.ai import harness
 
     harness._RUN_CALLS = 0
     ailog.STATS.clear()
+    compare.reset()
     yield
 
 

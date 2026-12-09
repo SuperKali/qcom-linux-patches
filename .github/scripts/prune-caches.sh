@@ -7,8 +7,8 @@ entries=$(gh api --paginate "repos/$repo/actions/caches?per_page=100&sort=create
   --jq '.actions_caches[] | [.id, .ref, .key] | @tsv')
 
 doomed=$(awk -F'\t' '
-  $3 ~ /^kernel-/ || $3 ~ /^ai-usage-[0-9]+(-|$)/ { print $1 "\t" $3 "\tlegacy"; next }
-  $3 ~ /^(track|ai-usage)-[a-z].*-[0-9]+$/ {
+  $3 ~ /^kernel-/ || $3 ~ /^ai-usage-/ { print $1 "\t" $3 "\tlegacy"; next }
+  $3 ~ /^track-[a-z].*-[0-9]+$/ {
     p = $2 " " $3; sub(/-[0-9]+$/, "", p)
     if (seen[p]++) print $1 "\t" $3 "\tolder"
   }' <<<"$entries")

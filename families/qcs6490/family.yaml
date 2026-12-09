@@ -54,13 +54,6 @@ targets:
         include: ['qcs6490-radxa-dragon-q6a-*.dtso']
         exclude: ['*camx*']
 
-      - id: stable
-        kind: base-bump
-        tag_pattern: '^v7\.3\.\d+$'
-
-      - id: lore
-        kind: lore
-
   vendor:
     sources:
       - id: radxa

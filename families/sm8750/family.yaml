@@ -44,9 +44,3 @@ targets:
         target: arch/arm64/boot/dts/qcom
         include: ['cq8725s-ayn-*']
 
-      - id: stable
-        kind: base-bump
-        tag_pattern: '^v7\.3\.\d+$'
-
-      - id: lore
-        kind: lore

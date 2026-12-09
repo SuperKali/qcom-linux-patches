@@ -83,13 +83,12 @@ class Budget:
                         n += int(c.group(1)) if c else 1
         return n
 
-    def allow(self, extra: int = 0, run_cap: bool = True) -> str | None:
-        """extra: calls already made by a multi-turn task that are not recorded yet.
-        run_cap False skips the per-run budget (pull request descriptions), the window budget still applies."""
+    def allow(self, extra: int = 0) -> str | None:
+        """extra: calls already made by a multi-turn task that are not recorded yet."""
         if self.cfg.run_hours and dt.datetime.now(dt.timezone.utc) - _STARTED > dt.timedelta(hours=self.cfg.run_hours):
             return f"run time of {self.cfg.run_hours} hours used, the rest waits so the AI window does not reach the day"
-        if run_cap and self.run_calls + extra >= self.cfg.max_calls_per_run:
-            return f"run budget of {self.cfg.max_calls_per_run} calls used"
+        if self.run_calls + extra >= self.cfg.run_cap:
+            return f"run budget of {self.cfg.run_cap} calls used"
         if self.in_window() + extra >= self.cfg.max_calls_per_window:
             return f"budget of {self.cfg.max_calls_per_window} calls in {self.cfg.window_hours} hours used"
         return None
@@ -211,7 +210,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
     def allow(n: int = 0) -> str | None:
         if cap is not None and spent[0] + n >= cap:
             return f"task budget of {cap} calls used"
-        return budget.allow(n, run_cap=task.type != "T4")
+        return budget.allow(n)
 
     history: list | None = None
     i = 0

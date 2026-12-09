@@ -18,82 +18,26 @@ concurrency:
 
 jobs:
   probe:
+    name: Probe
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.11"
-      - run: pip install -q -r requirements.txt
-
-      - name: Restore the AI usage of qcs6490-edge  # one step per family/target and the probe, the budget sums them
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/qcs6490-edge
-          key: ai-usage-qcs6490-edge-${{ github.run_id }}
-          restore-keys: ai-usage-qcs6490-edge-
-
-      - name: Restore the AI usage of sc8280xp-edge
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/sc8280xp-edge
-          key: ai-usage-sc8280xp-edge-${{ github.run_id }}
-          restore-keys: ai-usage-sc8280xp-edge-
-
-      - name: Restore the AI usage of qrb2210-edge
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/qrb2210-edge
-          key: ai-usage-qrb2210-edge-${{ github.run_id }}
-          restore-keys: ai-usage-qrb2210-edge-
-
-      - name: Restore the AI usage of sm8750-edge
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/sm8750-edge
-          key: ai-usage-sm8750-edge-${{ github.run_id }}
-          restore-keys: ai-usage-sm8750-edge-
-
-      - name: Restore the AI usage of probe
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/probe
-          key: ai-usage-probe-${{ github.run_id }}
-          restore-keys: ai-usage-probe-
-
-      - name: Compare reasoning settings
-        env:
-          QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
-          CHECK: ${{ inputs.check }}
-        run: ./qlp ai-probe $([ "$CHECK" = reasoning ] || echo "--$CHECK")
-
-      - name: Save the AI usage of the probe
-        if: always()
-        continue-on-error: true  # nothing to save when no AI call was made
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/probe
-          key: ai-usage-probe-${{ github.run_id }}
-
-  prune:
-    name: Prune the caches
-    needs: probe
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: write  # delete cache entries, this job runs no third-party code
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Keep only the newest entry per cache key prefix
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compare reasoning settings
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/prune-caches.sh
+          QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
+          CHECK: ${{ inputs.check }}
+        run: ./qlp ai-probe $([ "$CHECK" = reasoning ] || echo "--$CHECK")
