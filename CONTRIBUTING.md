@@ -19,10 +19,24 @@ Closing a bot pull request without merging it skips every patch in it, but only 
 
 ## Your own changes
 
-1. Branch from `main` and edit the files under `families/<family>/targets/<target>/`: patches and overlays in `archive/`, the kernel config in `kernel.config`.
-2. Keep the Armbian patch format: a `git format-patch` file with the original `From:` and `Signed-off-by:` lines, plus your own `Signed-off-by:` when you change it.
-3. Run `./qlp apply-check --family <family> --target <target>` before you push. Verify runs the same check on the pull request.
-4. Open a pull request and say where the patch comes from: an upstream commit, a mailing list link or a vendor tree.
+Branch from `main`. The kernel config of a target is `families/<family>/targets/<target>/kernel.config`, its patches and overlays live in `archive/` next to it.
+
+To change patches, work on them as git commits in a kernel tree:
+
+```
+./qlp edit qcs6490/edge     # kernel tree in .cache/work/edit-qcs6490-edge, one commit per patch
+cd .cache/work/edit-qcs6490-edge
+git rebase -i ...           # reword, fix, drop or add commits with plain git
+cd -
+./qlp save qcs6490/edge     # writes the commits back to archive/
+./qlp build qcs6490/edge    # Image, modules and device trees with kernel.config
+```
+
+`qlp save` exports changed commits in the Armbian patch format, gives new commits a file name in the family's own number range and removes the files of dropped commits. Patch files that hold several patches, and the `dt/` and `overlay/` folders, are edited in `archive/` directly. `qlp build` needs `aarch64-linux-gnu-gcc`, or clang with lld.
+
+Keep the original `From:` and `Signed-off-by:` lines of a patch and add your own `Signed-off-by:` when you change it. Run `./qlp apply-check --family <family> --target <target>` before you push, Verify runs the same check. In the pull request, say where a patch comes from: an upstream commit, a mailing list link or a vendor tree.
+
+When a pull request changes the patches or the kernel config of a target, Verify applies the series and compiles the files those patches touch that the target's config builds, plus the board device trees when they change. `./qlp build <family>/<target> --changed origin/main` runs the same check locally.
 
 Changes reach armbian/build when an owner copies them over with `./qlp export` and opens the Armbian pull request.
 

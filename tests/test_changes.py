@@ -31,3 +31,10 @@ def test_workflow_or_image_change_runs_nothing():
 
 def test_a_u_boot_patch_checks_only_u_boot():
     assert plan(["families/qrb2210/u-boot/archive/0001-qcom-add-extlinux.patch"])["apply"] == [{"family": "qrb2210", "target": "u-boot"}]
+
+
+def test_kernel_builds_run_only_for_targets_whose_own_files_changed():
+    assert plan(["tools/qlp/apply.py"])["build"] == []
+    assert plan(["families/qcs6490/targets/edge/kernel.config"])["build"] == [{"family": "qcs6490", "target": "edge"}]
+    assert plan(["families/qrb2210/u-boot/archive/0001-x.patch"])["build"] == []
+    assert len(plan(None)["build"]) == 6
