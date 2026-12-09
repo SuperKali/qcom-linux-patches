@@ -408,6 +408,13 @@ def bump_body(res: dict, log_url: str | None) -> str:
         out += ["", "| Rebased | How | Confidence | Notes |", "|:--|:--|:--|:--|"]
         out += [r.get("row") or f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(' '.join(r['notes'])) or '-'} |"
                 for f, r in b["resolved"].items()]
+    flagged = {f: r for f, r in (b.get("review") or {}).items() if r["verdict"] != "ok"}
+    if b.get("review"):
+        good = len(b["review"]) - len(flagged)
+        out += ["", f"AI review of the refreshed and rebased patches against the release changes: {good} ok"
+                + (f", {len(flagged)} to check:" if flagged else ".")]
+        if flagged:
+            out += [""] + [f"- `{f}`, {r['verdict']}: {_esc(' '.join(r.get('notes') or [])) or '-'}" for f, r in flagged.items()]
     for key, title in (("drop", "Dropped"), ("refresh", "Refreshed")):
         if b[key]:
             out += ["", f"<details><summary>{title} ({n(key)})</summary>", ""] + [f"- `{f}`" for f in b[key]] + ["", "</details>"]
@@ -469,7 +476,8 @@ def _bump(res: dict, branch: str, existing: dict | None, push_url: str, log_url:
     if result == "held":
         return _held(branch, existing, who, proposal, f"the series rebuilt for {new}")
     changed = result == "pushed"
-    states = {"needs-human"} if b["manual"] else set()
+    flagged = any(r["verdict"] != "ok" for r in (b.get("review") or {}).values())
+    states = {"needs-human"} if b["manual"] or flagged else set()
     if any(r["how"] == "AI" or "| AI |" in r.get("row", "") for r in b["resolved"].values()):
         states.add("ai-resolved")
     labels = labels_for("bump", fam, tgt, {"stable"}, states)

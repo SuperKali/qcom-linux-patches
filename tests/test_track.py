@@ -203,12 +203,13 @@ def test_the_bump_plan_is_reused_while_its_inputs_stay_the_same(tmp_path, monkey
 
     def prepare(family, target, *a, **k):
         calls.append(family)
-        return bump.BumpPlan(to="v9.9.9", base="tag:v9.9.8", manual=manual)
+        return bump.BumpPlan(to="v9.9.9", base="tag:v9.9.8", manual=manual, tip="beef")
 
     manual = {}
     monkeypatch.setattr(track, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(track, "fetch_base", lambda src, ref: "abc")
     monkeypatch.setattr(bump, "prepare", prepare)
+    monkeypatch.setattr(track, "_has", lambda sha: True)
     job = ("tag:v9.9.8", "tag:v9.9.9", "v9.9.9", "bump")
     assert track._bump_plan("qrb2210", "edge", job, {}, {}, set()).to == "v9.9.9"
     assert track._bump_plan("qrb2210", "edge", job, {}, {}, set()).to == "v9.9.9" and len(calls) == 1
@@ -219,6 +220,14 @@ def test_the_bump_plan_is_reused_while_its_inputs_stay_the_same(tmp_path, monkey
     track._bump_plan("qrb2210", "edge", job2, {}, {}, set())
     track._bump_plan("qrb2210", "edge", job2, {}, {}, set())
     assert len(calls) == 4  # a plan that waited for the budget is asked again
+    manual.clear()
+    plan = {"commits": {"0003-z.patch": "dead"}, "tip": "dead"}
+    monkeypatch.setattr(bump, "prepare", lambda *a, **k: (calls.append(1), bump.BumpPlan(to="v9.9.11", base="b", **plan))[1])
+    monkeypatch.setattr(track, "_has", lambda sha: False)
+    job3 = ("tag:v9.9.8", "tag:v9.9.11", "v9.9.11", "bump")
+    track._bump_plan("qrb2210", "edge", job3, {}, {}, set())
+    track._bump_plan("qrb2210", "edge", job3, {}, {}, set())
+    assert len(calls) == 6  # the commits the review needs are gone, the plan is made again
 
 
 def test_every_conflict_kind_needs_a_call_and_reads_as_words():
@@ -242,3 +251,51 @@ def test_qlp_pr_refuses_a_result_of_another_schema(tmp_path, monkeypatch):
     path.write_text(json.dumps({"schema": 1, "family": "f", "target": "edge", "candidates": []}))
     assert pr.open_or_update(str(path), None, "url") == []
     assert seen and "schema 1" in seen[0]["crashed"]
+
+
+def test_the_bump_review_shows_what_the_release_changed_around_our_patch(tmp_path, monkeypatch):
+    import subprocess
+
+    from qlp import track
+    from qlp.ai.config import AIConfig
+
+    work = tmp_path / "work" / "bump-f-edge"
+    work.mkdir(parents=True)
+    run = lambda *a: subprocess.run(["git", *a], cwd=work, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    run("init", "-q")
+    run("config", "user.email", "t@t")
+    run("config", "user.name", "t")
+    src = work / "apr.c"
+    src.write_text("int add(void)\n{\n\treturn 0;\n}\n\nint other(void)\n{\n\treturn 1;\n}\n")
+    run("add", ".")
+    run("commit", "-qm", "base")
+    old = run("rev-parse", "HEAD")
+    src.write_text(src.read_text().replace("\treturn 0;", "\tput_device(dev);\n\treturn 0;"))
+    run("commit", "-qam", "release")
+    new = run("rev-parse", "HEAD")
+    src.write_text(src.read_text().replace("\treturn 1;", "\treturn 2;"))
+    run("commit", "-qam", "soc: qcom: apr: our fix")
+    ours = run("rev-parse", "HEAD")
+    seen = {}
+
+    def fake_review(applied, work_, family, base, prof, built, cfg, state, extra=None, **kw):
+        seen.update(applied=applied, extra=extra, base=base)
+        return {applied[0][0].sha: {"verdict": "concern", "notes": ["check the put_device"], "test": "t", "sha": ours}}, ""
+
+    monkeypatch.setattr(track, "worktree", lambda name, sha: work)
+    monkeypatch.setattr(track, "review", fake_review)
+    res = track.TrackResult("f", "edge", "s", "r", "b", "t", "tag:v1")
+    res.bump = {"to": "v2", "base": "tag:v1", "refresh": {}, "commits": {"0046-x.patch": ours}, "span": [old, new], "tip": ours,
+                "resolved": {"0046-x.patch": {"how": "by hand"}}}
+    r = track.Run("f", "edge", {}, {}, {}, {}, False, 40, False)
+    r.res, r.cfg, r.prof = res, AIConfig(), "p"
+    track._review_bump(r)
+    c, sha = seen["applied"][0]
+    assert sha == ours == c.sha and c.patch_file == "0046-x.patch" and c.subject == "soc: qcom: apr: our fix" and "rebased (by hand) onto v2" in c.reason
+    assert "+\tput_device(dev);" in seen["extra"][ours] and "from v1 to v2" in seen["extra"][ours]
+    assert seen["base"] == "v2"
+    assert res.bump["review"] == {"0046-x.patch": {"verdict": "concern", "notes": ["check the put_device"], "test": "t"}}
+    seen.clear()
+    res.bump = {**res.bump, "resolved": {}, "refresh": {"0046-x.patch": "t"}, "span": [new, new], "review": {}}
+    track._review_bump(r)
+    assert not seen and res.bump["review"] == {}  # a refresh the release did not cause is not reviewed

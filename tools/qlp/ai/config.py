@@ -54,6 +54,7 @@ class AIConfig:
     summaries: bool = True              # T4 pull request descriptions, one call per new group
     summary_max_calls: int = 40         # T4 calls per run, so descriptions never take the whole run budget
     bump_max_calls: int = 5             # conflict resolutions (T3) one bump may ask for
+    bump_review_max: int = 20           # refreshed or rebased patches of one bump that get an AI review
     triage_batch: int = 10              # commits per assessment call on the first pass
     retry_days: int = 7                 # an answer that failed with the same inputs is asked again after this long
     memo_days: int = 60                 # memo entries no run read for this long are pruned

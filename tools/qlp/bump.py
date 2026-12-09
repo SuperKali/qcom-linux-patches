@@ -88,6 +88,10 @@ class BumpPlan:
     refresh: dict[str, str] = field(default_factory=dict)      # file -> text regenerated on the new base
     resolved: dict[str, dict] = field(default_factory=dict)    # file -> {text, how, notes, confidence}
     manual: dict[str, str] = field(default_factory=dict)       # file -> why it still needs a human
+    commits: dict[str, str] = field(default_factory=dict)      # refreshed or rebased file -> its commit in the bump tree
+    span: list[str] = field(default_factory=list)              # old and new base commits, for the release diff
+    tip: str = ""                                               # last commit of the rebuilt series
+    review: dict[str, dict] = field(default_factory=dict)      # file -> AI review of the refreshed or rebased patch
 
     def summary(self) -> str:
         verb = "moving to" if self.kind == "bump" else "refreshing for"
@@ -179,7 +183,9 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
     when the AI is not there. safe() is applied to every exported text (mbox escaping). kept and gone come from from_branch()."""
     archive = target_dir(family, target) / "archive"
     plan = BumpPlan(to=to, base=base, kind=kind, ref=to_ref)
-    wt = worktree(f"bump-{family}-{target}", fetch_base(None, to_ref))
+    head = fetch_base(None, to_ref)
+    wt = worktree(f"bump-{family}-{target}", head)
+    plan.span = [fetch_base(None, base), head]
     kernelbranch = base
     repo = gitpython.Repo(wt)
     env = {**os.environ, **identity}
@@ -192,6 +198,7 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
             commit = _commit_as(wt, patch, identity)
             if "needs_rebase" in patch.problems and not multi:
                 plan.refresh[file] = _export(repo, commit, patch, safe)
+                plan.commits[file] = commit
             return
         _clean(wt)
         if multi:
@@ -211,7 +218,7 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
             fixed = subprocess.run(["patch", "-p1", "-N", "--batch", "-s"], cwd=wt, input=prev["text"], capture_output=True,
                                    text=True)
             if fixed.returncode == 0:
-                _commit_as(wt, patch, identity)
+                plan.commits[file] = _commit_as(wt, patch, identity)
                 plan.resolved[file] = {"text": prev["text"], "how": "by hand" if prev["by"] else "previous run",
                                        "by": prev["by"], "notes": [], "confidence": "-"}
                 return
@@ -223,7 +230,8 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         pick = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "--no-commit", old], cwd=wt,
                               capture_output=True, text=True, env=env)
         if pick.returncode == 0:  # git's 3-way merge settles what GNU patch could not
-            plan.resolved[file] = {"text": _export(repo, _commit_as(wt, patch, identity), patch, safe),
+            plan.commits[file] = _commit_as(wt, patch, identity)
+            plan.resolved[file] = {"text": _export(repo, plan.commits[file], patch, safe),
                                    "how": "git merge", "notes": [], "confidence": "high"}
             return
         status = _git(wt, "status", "--porcelain").stdout
@@ -238,7 +246,8 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         if answer and answer[0] == "resolved":
             for p, text in answer[1].items():
                 (wt / p).write_text(text)
-            plan.resolved[file] = {"text": _export(repo, _commit_as(wt, patch, identity), patch, safe),
+            plan.commits[file] = _commit_as(wt, patch, identity)
+            plan.resolved[file] = {"text": _export(repo, plan.commits[file], patch, safe),
                                    "how": "AI", "notes": answer[2], "confidence": answer[3]}
             return
         why = f"conflicts in {', '.join(conflicted) or 'unknown files'}"
@@ -250,5 +259,6 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         _clean(wt)
 
     apply_series(family, target, wt, archive, after_each=each)
+    plan.tip = _git(wt, "rev-parse", "HEAD").stdout.strip()
     log.info(f"bump: {plan.summary()}")
     return plan
