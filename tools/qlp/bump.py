@@ -101,6 +101,19 @@ def _git(work: Path, *args: str, env: dict | None = None) -> subprocess.Complete
     return subprocess.run(["git", *args], cwd=work, capture_output=True, text=True, env=env)
 
 
+DATE = re.compile(r"^Date: [^\n]*\n", re.M)
+
+
+def keep_dateless(text: str, had_date: bool) -> str:
+    """A patch without a Date header gets the time of the export from git format-patch: drop it, so exporting the
+    same patch twice gives the same file."""
+    return text if had_date else DATE.sub("", text, count=1)
+
+
+def _export(repo, commit: str, patch, safe) -> str:
+    return keep_dateless(safe(export_commit_as_patch(repo, commit)), bool(patch.date))
+
+
 def _commit_as(work: Path, patch, identity: dict) -> str:
     """Commit the work tree with the patch's author, date and message, as Armbian's rewrite does."""
     env = {**os.environ, **identity, "GIT_AUTHOR_NAME": patch.from_name or identity["GIT_AUTHOR_NAME"],
@@ -178,7 +191,7 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         if not failed:
             commit = _commit_as(wt, patch, identity)
             if "needs_rebase" in patch.problems and not multi:
-                plan.refresh[file] = safe(export_commit_as_patch(repo, commit))
+                plan.refresh[file] = _export(repo, commit, patch, safe)
             return
         _clean(wt)
         if multi:
@@ -210,7 +223,7 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         pick = subprocess.run(["git", "-c", "merge.conflictStyle=zdiff3", "cherry-pick", "--no-commit", old], cwd=wt,
                               capture_output=True, text=True, env=env)
         if pick.returncode == 0:  # git's 3-way merge settles what GNU patch could not
-            plan.resolved[file] = {"text": safe(export_commit_as_patch(repo, _commit_as(wt, patch, identity))),
+            plan.resolved[file] = {"text": _export(repo, _commit_as(wt, patch, identity), patch, safe),
                                    "how": "git merge", "notes": [], "confidence": "high"}
             return
         status = _git(wt, "status", "--porcelain").stdout
@@ -225,7 +238,7 @@ def prepare(family: str, target: str, base: str, to_ref: str, to: str, kind: str
         if answer and answer[0] == "resolved":
             for p, text in answer[1].items():
                 (wt / p).write_text(text)
-            plan.resolved[file] = {"text": safe(export_commit_as_patch(repo, _commit_as(wt, patch, identity))),
+            plan.resolved[file] = {"text": _export(repo, _commit_as(wt, patch, identity), patch, safe),
                                    "how": "AI", "notes": answer[2], "confidence": answer[3]}
             return
         why = f"conflicts in {', '.join(conflicted) or 'unknown files'}"
