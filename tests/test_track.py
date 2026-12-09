@@ -131,14 +131,14 @@ def test_maintainer_commands_become_decisions(tmp_path, monkeypatch):
     from qlp import commands
     from qlp.track import Candidate, _ignored
 
-    monkeypatch.setattr(commands, "decisions_path", lambda fam: tmp_path / f"{fam}.yaml")
+    monkeypatch.setattr(commands, "decisions_path", lambda fam, tgt: tmp_path / f"{fam}-{tgt}.yaml")
     a = Candidate(sha="abcdef1234567890" * 2 + "abcdef12", subject="drm/msm: x", author="", paths=[])
     b = Candidate(sha="1" * 40, subject="arm64: y", author="", paths=[], upstream_file="0517-y.patch")
     cmds = [{"action": "skip", "ref": "abcdef1", "reason": "not for us", "by": "o", "pr": 2},
             {"action": "take", "ref": "0517-y.patch", "reason": "", "by": "o", "pr": 2},
             {"action": "skip", "ref": "nothing", "reason": "", "by": "o", "pr": 2}]
     assert commands.apply("f", "edge", [a, b], cmds)
-    data = commands.load("f")
+    data = commands.load("f", "edge")
     assert _ignored(a, "edge", data["ignore"]) == "not for us"
     assert _ignored(b, "edge", data["take"]).startswith("/take by o")
     assert not commands.apply("f", "edge", [a, b], cmds[:2])  # already recorded

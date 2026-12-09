@@ -32,7 +32,7 @@ for the Qualcomm boards I maintain in [Armbian](https://github.com/armbian/build
 
 Every file here is a 1:1 copy of what armbian/build ships, so a series moves between the two repos without any conversion. `qlp check` compares the two on every push.
 
-Every night the tracker follows the trees these patches come from: Radxa and Arduino kernel branches, the ROCKNIX patch folder and device trees, and the Radxa overlays. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, reviewed, and applied once more in the order Armbian uses. What survives becomes pull requests here, one per upstream series or topic, and nothing is merged without my review. Changes reach armbian/build when I copy them over with `qlp export` and open the Armbian pull request myself.
+Every night the tracker follows the trees these patches come from: Radxa and Arduino kernel branches, the ROCKNIX patch folder and device trees, and the Radxa overlays. Every new commit is checked against our kernel config and board device tree, assessed by the AI for what our boards actually need, cherry-picked onto our series, built, reviewed, and applied once more in the order Armbian uses. What survives becomes pull requests here, one per upstream series or topic, and nothing is merged without a review from the family owners. Changes reach armbian/build when an owner copies them over with `qlp export` and opens the Armbian pull request.
 
 Each run also looks around the series:
 
@@ -60,9 +60,11 @@ On a bot pull request, a comment from the owner or a collaborator steers the nex
 | `/skip <sha or file> [reason]` | never propose it again |
 | `/take <sha or file> [reason]` | propose it even if the AI was unsure or said skip |
 
-Closing a bot pull request without merging it skips every patch in it. All of these end up in `decisions/<family>.yaml`, recorded by a `housekeeping` pull request of their own.
+Closing a bot pull request without merging it skips every patch in it, when one of the family owners closes it. All of these end up in `decisions/<family>/<target>.yaml`, recorded by a `housekeeping` pull request of their own.
 
-When a newer release of the stable series is out, a `bump` pull request moves the target there. It drops the patches the release already carries, refreshes the ones that apply with fuzz and rebases the rest, with git first and the AI when git conflicts. A patch that still fails keeps it a draft. To finish one, push the fixed patch to the pull request branch: the next runs keep it, and what earlier runs rebased or dropped, as long as it still applies. Merging it records the new base in `families/<family>/base.yaml`, and `qlp export` reminds you to set the same `KERNELBRANCH` in the Armbian family conf.
+People can push to any bot pull request. The bot never pushes over a branch that has a commit from a person, and it rewrites only its own block of the description. [CONTRIBUTING.md](CONTRIBUTING.md) has the details.
+
+When a newer release of the stable series is out, a `bump` pull request moves the target there. It drops the patches the release already carries, refreshes the ones that apply with fuzz and rebases the rest, with git first and the AI when git conflicts. A patch that still fails keeps it a draft. To finish one, push the fixed patch to the pull request branch, and the bot leaves the branch to you from then on. Merging it records the new base in `families/<family>/base.yaml`, and `qlp export` reminds you to set the same `KERNELBRANCH` in the Armbian family conf.
 
 A target that follows the stable branch (`branch:linux-7.3.y`, the Armbian default) gets the same pull request as a refresh when a new release breaks a patch or makes it apply with fuzz. Until it is merged the bot works on the last release where the whole series applies. `KERNELBRANCH` stays as it is.
 
@@ -148,7 +150,7 @@ families/
     │       ├── archive/      = patch/kernel/archive/<dir>/  (patches, overlay/, dt/)
     │       └── kernel.config = config/kernel/linux-<family>-<branch>.config
     └── u-boot/archive/       = patch/u-boot/<dir>/  (only where U-Boot is patched)
-decisions/<family>.yaml       /skip and /take rules, written from PR comments and closed pull requests
+decisions/<family>/<target>.yaml  /skip and /take rules, written from PR comments and closed pull requests
 tools/qlp/                    the qlp command line
 tools/qlp/ai/                 prompts, response schemas, checks and provider calls
 ai.yaml                       AI provider, model and limits

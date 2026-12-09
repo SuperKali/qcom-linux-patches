@@ -144,9 +144,10 @@ def cmd_apply_check(a: argparse.Namespace) -> int:
 
 
 def cmd_docs(a: argparse.Namespace) -> int:
-    from .docs import update_readme
+    from .docs import update_codeowners, update_readme
 
     console.print("README.md updated" if update_readme() else "README.md already up to date")
+    console.print(".github/CODEOWNERS updated" if update_codeowners() else ".github/CODEOWNERS already up to date")
     return 0
 
 
@@ -243,6 +244,13 @@ def cmd_access_check(a: argparse.Namespace) -> int:
     if a.out:
         Path(a.out).write_text(markdown(probes, a.where))
         console.print(f"wrote {a.out}")
+    return 0
+
+
+def cmd_access_report(a: argparse.Namespace) -> int:
+    from .access import publish
+
+    publish(Path(a.report).resolve(), a.push_url, a.log_url or None)
     return 0
 
 
@@ -347,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     sp = add("apply-check", "Apply each series on its base like Armbian does.", cmd_apply_check, armbian=False)
     sp.add_argument("--target", action="append", metavar="BRANCH", help="limit to one Armbian branch (repeatable)")
     sp.add_argument("-v", "--verbose", action="store_true", help="list every patch with fuzz or errors")
-    add("docs", "Refresh the board table in README.md.", cmd_docs, armbian=False)
+    add("docs", "Refresh the board table in README.md and .github/CODEOWNERS.", cmd_docs, armbian=False)
     sp = sub.add_parser("lint-prose", help="Check text for em dashes, semicolons, emoji and chatbot wording.")
     sp.add_argument("files", nargs="+", metavar="FILE")
     sp.set_defaults(fn=cmd_lint_prose)
@@ -359,6 +367,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--out", metavar="FILE", help="also write the result as markdown")
     sp.add_argument("--where", default="a local machine", help="where the probe ran, for the report")
     sp.set_defaults(fn=cmd_access_check)
+    sp = sub.add_parser("access-report", help="Open or update the access report pull request when a result changed (CI).")
+    sp.add_argument("--report", default="docs/access.md", help="report written by access-check --out")
+    sp.add_argument("--push-url", required=True)
+    sp.add_argument("--log-url", help="link to the full log for the pull request")
+    sp.set_defaults(fn=cmd_access_report)
     sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
     sp = sub.add_parser("ai-probe", help="Send one fixed assessment batch with several reasoning settings and compare the cost.")
     sp.add_argument("--tools", action="store_true", help="check a multi-turn call with the review tools instead")

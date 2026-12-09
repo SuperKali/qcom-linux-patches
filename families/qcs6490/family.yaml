@@ -1,6 +1,9 @@
 # Qualcomm QCS6490
 family: qcs6490
 
+# GitHub logins that review this family here: code owners, mentioned by the status issue
+owners: [SuperKali]
+
 armbian:
   family_conf: config/sources/families/qcs6490.conf
 

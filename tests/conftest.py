@@ -34,3 +34,11 @@ def no_retry_waits(monkeypatch):
     from qlp.ai import providers
 
     monkeypatch.setattr(providers, "RETRY_WAITS", (0, 0, 0, 0, 0))
+
+
+@pytest.fixture(autouse=True)
+def no_git_on_this_checkout(tmp_path, monkeypatch):
+    """Branch code resets and switches the checkout it runs in. Tests point it at a temporary repo of their own."""
+    from qlp.publish import branches
+
+    monkeypatch.setattr(branches, "REPO_ROOT", tmp_path / "not-a-repo")

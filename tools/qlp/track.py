@@ -172,8 +172,8 @@ def our_series(family: str, target: str) -> dict[str, set[str]]:
     return keys
 
 
-def load_decisions(family: str, key: str = "ignore") -> list[dict]:
-    return commands.load(family)[key]
+def load_decisions(family: str, target: str, key: str = "ignore") -> list[dict]:
+    return commands.load(family, target)[key]
 
 
 def _ignored(c: Candidate, target: str, rules: list[dict]) -> str | None:
@@ -533,7 +533,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     except Exception as e:
         _problem(res, f"the bump preparation failed: {log.redact(str(e))[:200]}")
 
-    rules = load_decisions(family)
+    rules = load_decisions(family, target)
     archive_dir = target_dir(family, target) / "archive"
     with log.group("Sort the candidates"):
         if rng:  # a patch that does not apply on the release ROCKNIX targets is listed, not proposed
@@ -673,10 +673,10 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
         cmds = []
         log.warn(f"could not read the PR comments: {log.redact(str(e))[:200]}", title=f"{family}/{target}")
     if cmds and not dry_run and commands.apply(family, target, res.candidates, cmds):
-        res.extra_files.append(str(commands.decisions_path(family).relative_to(REPO_ROOT)))
+        res.extra_files.append(str(commands.decisions_path(family, target).relative_to(REPO_ROOT)))
     elif cmds and dry_run:
         log.info(f"{len(cmds)} maintainer commands found, not recorded in a dry run")
-    ignore, take = load_decisions(family), load_decisions(family, "take")
+    ignore, take = load_decisions(family, target), load_decisions(family, target, "take")
     for c in res.candidates:
         if c.status in ("assess", "maybe", "skipped", "pending", "conflict", "picked"):
             why = _ignored(c, target, ignore)

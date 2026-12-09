@@ -94,12 +94,14 @@ jobs:
         if: needs.changes.outputs.tests == 'true'
         run: |
           ./qlp docs
+          git diff --exit-code .github/CODEOWNERS \
+            || { echo "::error title=CODEOWNERS out of date::Run ./qlp docs after changing owners in family.yaml."; exit 1; }
           git diff --exit-code README.md \
             || echo "::warning title=README out of date::The patch counts change with every pull request, the nightly housekeeping pull request refreshes them."
 
       - name: Lint published text
         if: needs.changes.outputs.lint == 'true'
-        run: ./qlp lint-prose README.md tools/qlp/ai/prompts/*.md
+        run: ./qlp lint-prose README.md CONTRIBUTING.md tools/qlp/ai/prompts/*.md
 
       - name: Upload the full log
         if: always()
