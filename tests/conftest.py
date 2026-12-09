@@ -23,9 +23,11 @@ def fresh_ai_counters():
     from qlp.ai import harness
 
     harness._RUN_CALLS = 0
+    harness.DEFERRED.clear()
     ailog.STATS.clear()
     compare.reset()
     yield
+    harness.DEFERRED.clear()
 
 
 @pytest.fixture(autouse=True)

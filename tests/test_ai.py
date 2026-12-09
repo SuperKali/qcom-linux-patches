@@ -451,15 +451,19 @@ def test_pool_runs_jobs_in_parallel_and_stops_on_request():
     seen = []
     lock = threading.Lock()
 
+    stop = threading.Event()
+
     def job(j):
         with lock:
             seen.append(j)
         time.sleep(0.05)
-        return pool.STOP if j == 1 else j * 10
+        if j == 1:
+            stop.set()
+        return j * 10
 
-    res = pool.run_all([0, 1, 2, 3, 4, 5], job, 2)
-    assert res[0] == 0 and res[1] == pool.STOP
-    assert len(seen) < 6  # jobs not started before the stop never run
+    res = pool.run_all([0, 1, 2, 3, 4, 5], job, 2, stop=stop)
+    assert res[0] == 0 and res[1] == 10
+    assert len(seen) < 6 and res[5] is None  # jobs not started before the stop never run
 
 
 def test_agent_runs_tools_until_the_model_answers(tmp_path, monkeypatch):
@@ -820,6 +824,7 @@ def test_http_400_is_cached_but_deferred_and_auth_errors_are_not(tmp_path):
     cfg = AIConfig(model="m")
     out = harness.run(resolve_task(), cfg, tmp_path / "a", call=FakeModel(providers.Deferred("HTTP 429: 1302")))
     assert out.status == "deferred" and not (tmp_path / "a" / "memo").exists()
+    harness.DEFERRED.clear()  # the cases below are separate runs
     harness.run(resolve_task(), cfg, tmp_path / "b", call=FakeModel(providers.ProviderError("HTTP 401: key")))
     assert not (tmp_path / "b" / "memo").exists()
     model = FakeModel(providers.ProviderError("HTTP 400: context too long"))
@@ -888,15 +893,15 @@ def test_compare_has_its_own_budget_and_stops_at_the_first_deferred(tmp_path, mo
     sent = _scripted(monkeypatch, _tool_use(n=5), _tool_use(), _text("{}"))
     ctx = _compare_ctx(tmp_path)
     assert C.explain("c1", "x.dts", "-a\n+b", [], "u", "f", ctx, cfg, tmp_path / "s") is None
-    assert not C.DEFERRED and len(sent) == 3  # 1 lookup turn, the closing turn, one more turn after the bad reply
+    assert C.exhausted(cfg) and not harness.DEFERRED and len(sent) == 3  # 1 lookup turn, the closing turn, one more after the bad reply
     results = sent[1]["messages"][-1]["content"]
     assert sum("limit reached" in r.get("content", "") for r in results) == 2
-    assert C.explain("c2", "y.dts", "-c\n+d", [], "u", "f", ctx, cfg, tmp_path / "s") is None and C.DEFERRED
-    assert len(sent) == 3
+    assert C.explain("c2", "y.dts", "-c\n+d", [], "u", "f", ctx, cfg, tmp_path / "s") is None
+    assert len(sent) == 3  # the compare budget is used, other AI tasks may still run
     C.reset()
     _scripted(monkeypatch, providers.Deferred("HTTP 429: 1302"))
     assert C.explain("c3", "z.dts", "-e\n+f", [], "u", "f", ctx, AIConfig(mode="ci", model="m"), tmp_path / "s") is None
-    assert C.DEFERRED
+    assert harness.DEFERRED and C.exhausted(AIConfig(mode="ci", model="m"))
     C.reset()
 
 
@@ -1136,3 +1141,30 @@ def test_the_probe_goes_through_the_shared_client(monkeypatch, tmp_path):
     rows = aiprobe.run(AIConfig(mode="ci", model="m", effort_field="reasoning_effort"))
     assert calls == [("output_config", "low"), ("output_config", "high"), ("output_config", "max")]
     assert [r["output"] for r in rows] == [7, 7, 7] and rows[0]["status"].startswith("end_turn")
+
+
+def test_one_deferral_stops_every_later_call_but_not_the_cache(tmp_path):
+    model = FakeModel(json.dumps(resolved()))
+    cfg = AIConfig(model="m")
+    assert harness.run(resolve_task(), cfg, tmp_path, call=model).status == "resolved"
+    out = harness.run(resolve_task(), AIConfig(model="m", max_calls_per_window=0), tmp_path / "other", call=FakeModel())
+    assert out.status == "deferred" and harness.DEFERRED
+    later = FakeModel(json.dumps(resolved()))
+    other = resolve_task()
+    other.fields = {**other.fields, "PATCH_NAME": "another.patch"}
+    assert harness.run(other, cfg, tmp_path, call=later).status == "deferred" and later.replies  # nothing sent
+    assert harness.run(resolve_task(), cfg, tmp_path, call=later).cached  # answers already known still come back
+
+
+def test_a_task_budget_does_not_stop_the_run(tmp_path):
+    task = resolve_task()
+    task.meta = {**task.meta, "max_calls": 0}
+    out = harness.run(task, AIConfig(model="m"), tmp_path, call=FakeModel())
+    assert out.status == "deferred" and "task budget" in out.errors[0] and not harness.DEFERRED
+
+
+def test_the_pool_starts_nothing_once_the_ai_deferred():
+    from qlp.ai import pool
+
+    harness.DEFERRED.set("quota")
+    assert pool.run_all([1, 2, 3], lambda j: j, 2) == [None, None, None]

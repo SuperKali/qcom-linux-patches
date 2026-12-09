@@ -12,6 +12,7 @@ import hashlib
 import re
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 from . import ailog, log
@@ -161,7 +162,7 @@ def _one(job: tuple, ctx: tuple, effort: str, key: str, max_tokens: int, fallbac
         level = fallback
         res = _ask(f"{name}l", key, [entry], family, base, profile, built, cfg, state, fallback, _tokens(cfg, "review"), "[red]no answer[/]")
     if res.status == "deferred":
-        return pool.STOP
+        return None
     if res.status != "ok" or not res.data or not res.data["items"]:
         return "cut" if res.truncated else "rejected"
     item = res.data["items"][0]
@@ -175,20 +176,19 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
     """One patch per call, cfg.parallel at once. Returns the shas left out because the AI deferred (quota)."""
     cfg = ctx[4]
     ailog.call_header()
-    rejected = [0]
+    rejected, enough = [0], threading.Event()
 
     def job(j):
-        if rejected[0] >= 3:
-            return pool.STOP
         r = _one(j, ctx, effort, key, max_tokens, fallback)
         if r == "rejected":
             rejected[0] += 1
-            if rejected[0] >= 3:
+            if rejected[0] >= 3 and not enough.is_set():
+                enough.set()
                 log.error("three review calls were rejected, stopping the review to save quota", title="review")
         return r
 
     jobs = [(f"{tag}{i + 1}", entry) for i, entry in enumerate(todo)]
-    results = pool.run_all(jobs, job, cfg.parallel)
+    results = pool.run_all(jobs, job, cfg.parallel, stop=enough)
     later = set()
     for (_, (c, _, k)), r in zip(jobs, results):
         if isinstance(r, dict):
@@ -199,7 +199,7 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
             memo.Memo(ctx[5]).put("review", k, r, retry_days=ctx[4].retry_days if r.get("effort") else None)
         else:
             missed.add(c.sha)
-            if r in (None, pool.STOP):
+            if r is None:
                 later.add(c.sha)
     if later:
         log.warn(f"AI deferred, {len(later)} patches wait for the next run", title="review")

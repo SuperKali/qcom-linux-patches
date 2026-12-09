@@ -142,12 +142,12 @@ def _run_each(todo: list, out: dict, family: str, base: str, profile: str, cfg: 
                 "files": c.paths[:30], "evidence": c.reason, "diff": diff}
         r = _ask(n, key, [c], [item], family, base, profile, cfg, state, effort)
         if r is None:
-            return pool.STOP
+            return None
         return r[0] if isinstance(r, list) and r else "failed"
 
     jobs = [(f"{tag}{i + 1}", c) for i, c in enumerate(todo)]
     for (_, c), r in zip(jobs, pool.run_all(jobs, job, cfg.parallel)):
-        if r in (None, pool.STOP):
+        if r is None:
             continue  # deferred, asked again next run
         answer = {**r, "escalated": True} if isinstance(r, dict) else {**out[c.sha], "escalated": True, "second_look": "no answer"}
         out[c.sha] = answer

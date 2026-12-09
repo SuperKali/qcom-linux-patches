@@ -1264,8 +1264,8 @@ def explain_differences(res: TrackResult, cfg, tconf: dict, work: Path, series: 
             data = compare.explain(f"c{i}", name, diff, ours_from, c.url, family, ctx, cfg, REPO_ROOT / ".cache" / "ai")
             if data:
                 c.compare = data
-            elif getattr(compare, "DEFERRED", False):  # quota or rate limit: the rest waits for the next run
-                log.info(f"AI deferred, {len(differing) - i} explanations wait for the next run")
+            elif compare.exhausted(cfg):  # budget used or the AI deferred: the rest waits for the next run
+                log.info(f"{len(differing) - i} explanations wait for the next run")
                 break
         except Exception as e:  # an explanation is a bonus, never a reason to stop
             log.warn(f"could not explain {c.upstream_file or c.subject}: {log.redact(str(e))[:300]}", title=f"{family}/{target}")
