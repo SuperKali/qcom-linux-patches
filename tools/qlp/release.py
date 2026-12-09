@@ -54,24 +54,34 @@ def _added_by(work: Path, sha: str) -> dict[str, set[str]]:
 
 
 def _files_with(work: Path, rev: str, token: str) -> set[str]:
-    hits = git("grep", "-l", "-F", "-e", token, rev, "--", cwd=work, check=False)
+    """Files at rev with the token as a whole word, or as a whole quoted string when it has other characters."""
+    word = all(ch.isalnum() or ch == "_" for ch in token)
+    hits = git("grep", "-l", "-F", *(["-w", "-e", token] if word else ["-e", f'"{token}"']), rev, "--", cwd=work, check=False)
     return {h.split(":", 1)[1] for h in hits.splitlines() if ":" in h}
 
 
 def removed_uses(work: Path, span: list[str], series: dict[str, str], tip: str) -> list[dict]:
     """[{patch, token, was}] for each token the release removed (gone from the new base) that a patch of ours adds,
-    when nothing else in the rebuilt tree still has it. was is the file the release removed it from."""
+    when the rebuilt tree still has it only where our patches put it. series maps file.patch, or file.patch:N for
+    a file that holds several patches, to its commit. was is the file the release removed the token from."""
     removed, added = _diff_tokens(git("diff", "-U0", span[0], span[1], cwd=work, check=False))
     gone = {t: f for t, f in removed.items() if t not in added}
-    found: list[dict] = []
     if not gone:
-        return found
-    ours = {patch: {t: w for t, w in _added_by(work, sha).items() if t in gone} for patch, sha in series.items()}
+        return []
+    ours: dict[str, dict[str, set[str]]] = {}  # patch file -> token -> files it adds the token to
+    for name, sha in series.items():
+        for t, files in _added_by(work, sha).items():
+            if t in gone:
+                ours.setdefault(name.split(":")[0], {}).setdefault(t, set()).update(files)
     where: dict[str, set[str]] = {}
     for tokens in ours.values():
         for t, files in tokens.items():
             where.setdefault(t, set()).update(files)
-    still = {t for t in where if _files_with(work, span[1], t) or _files_with(work, tip, t) - where[t]}
-    for patch, tokens in ours.items():  # still: the new base or a file none of our patches adds it to has it
-        found += [{"patch": patch, "token": t, "was": gone[t]} for t in sorted(tokens) if t not in still]
-    return found
+    broken = set()
+    for t, files in where.items():
+        if _files_with(work, span[1], t):
+            continue  # the new base still has it
+        left = _files_with(work, tip, t)
+        if left and left <= files and gone[t] not in left:  # still used, only where we added it, and not given back
+            broken.add(t)
+    return [{"patch": patch, "token": t, "was": gone[t]} for patch, tokens in ours.items() for t in sorted(tokens) if t in broken]
