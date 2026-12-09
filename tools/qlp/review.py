@@ -206,6 +206,13 @@ def _run(todo: list, out: dict, missed: set, ctx: tuple, effort: str, tag: str, 
     return later
 
 
+def _prompt_diff(work: Path, local: str) -> str:
+    """What the model sees of a patch: the changed functions, then the bodies of the functions it calls."""
+    diff = changed_lines(work, local)
+    ctx_src = callees(work, local, diff)
+    return diff + CALLEES + ctx_src if ctx_src else diff
+
+
 def review(applied: list, work: Path, family: str, base: str, profile: str, built: dict[str, list[str]], cfg: AIConfig,
            state: Path, vendor_range: str = "") -> tuple[dict[str, dict], str]:
     """applied: (candidate, local sha) pairs. Returns sha -> review item, plus the overall summary."""
@@ -213,22 +220,29 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     out: dict[str, dict] = {}
     todo, again = [], []
     book = memo.Memo(state)
+    second_key: dict[str, str] = {}
     for c, local in applied:
-        diff = changed_lines(work, local)
-        ctx_src = callees(work, local, diff)
-        if ctx_src:
-            diff += CALLEES + ctx_src
-        k1, k2 = _key(cfg, first, c.subject, diff, profile), _key(cfg, second, c.subject, diff, profile)
-        i1 = book.get("review", k1, [_cache(state, cfg, first, c.subject, diff, profile)])
-        i2 = book.get("review", k2, [_cache(state, cfg, second, c.subject, diff, profile)]) if second != "off" else None
+        # the key needs only the added and removed lines: the whole functions and the called ones are read from
+        # the tree only for a patch the model is asked about, which on a quiet night is none
+        quick = subprocess.run(["git", "show", "--format=", "--unified=0", local], cwd=work, capture_output=True,
+                               text=True).stdout
+        k1, k2 = _key(cfg, first, c.subject, quick, profile), _key(cfg, second, c.subject, quick, profile)
+        second_key[c.sha] = k2
+        i2 = book.get("review", k2) if second != "off" else None
+        i1 = None if i2 else book.get("review", k1)
+        diff = None
+        if not (i1 or i2):  # entries from before the memo were keyed by the full prompt diff
+            diff = _prompt_diff(work, local)
+            i1 = book.get("review", k1, [_cache(state, cfg, first, c.subject, diff, profile)])
+            i2 = book.get("review", k2, [_cache(state, cfg, second, c.subject, diff, profile)]) if second != "off" else None
         if i2:
             out[c.sha] = i2
         elif i1:
             out[c.sha] = i1
             if _recheck(out[c.sha], cfg):
-                again.append((c, diff, k2))
+                again.append((c, diff or _prompt_diff(work, local), k2))
         else:
-            todo.append((c, diff, k1))
+            todo.append((c, diff or _prompt_diff(work, local), k1))
     log.info(f"{len(out)} reviews from cache, {len(todo)} to ask")
     if (todo or again) and (cfg.mode != "ci" or not cfg.api_key):
         log.warn(f"AI review unavailable (mode {cfg.mode}), {len(todo)} patches not reviewed", title="review")
@@ -239,8 +253,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
         ailog.heading("pass 1", f"{ailog.plural(len(todo), 'patch')}, effort {first}, one per call, {cfg.parallel} at once")
         _run(todo, out, missed, ctx, first, "r", "review:1", MIN_TOKENS, fallback=FALLBACK)
         ailog.flush_raw("AI review pass 1")
-        again += [(c, diff, _key(cfg, second, c.subject, diff, profile)) for c, diff, _ in todo
-                  if c.sha in out and _recheck(out[c.sha], cfg)]
+        again += [(c, diff, second_key[c.sha]) for c, diff, _ in todo if c.sha in out and _recheck(out[c.sha], cfg)]
     if again:
         ailog.heading("pass 2", f"{ailog.plural(len(again), 'patch')} with {' or '.join(cfg.review_recheck)}, effort {second}, one per call, {cfg.parallel} at once")
         kept: set[str] = set()

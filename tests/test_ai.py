@@ -1086,3 +1086,18 @@ def test_memo_moves_legacy_entries_and_prunes_what_nobody_reads(tmp_path):
     b = "diff --git a/x.c b/x.c\n@@ -90,3 +95,4 @@ int g(void)\n ctx changed by another patch\n-a\n+b"
     assert memo.stable_diff(a) == memo.stable_diff(b) != memo.stable_diff(a.replace("+b", "+c"))
     assert memo.stable_diff(a + "\n\n") == memo.stable_diff(a)
+
+
+def test_cached_reviews_do_not_build_the_prompt_diff(tmp_path, monkeypatch):
+    R, applied, calls = _review_case(monkeypatch, lambda n, batch, effort: _items(batch, lambda c: "ok"))
+    cfg = AIConfig(mode="ci", model="m", effort={"review": "high"}, review_escalate="max", parallel=1)
+    R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert len(calls) == 3
+
+    def boom(*a):
+        raise AssertionError("the prompt diff was built for a cached review")
+
+    monkeypatch.setattr(R, "changed_lines", boom)
+    calls.clear()
+    out, _ = R.review(applied, tmp_path, "qcs6490", "v7.3.1", "-", {}, cfg, tmp_path)
+    assert calls == [] and len(out) == 3
