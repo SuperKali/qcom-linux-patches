@@ -41,7 +41,7 @@ diff --git a/drivers/ufs/core/ufshcd-priv.h b/drivers/ufs/core/ufshcd-priv.h
 index 111111111111..222222222222 100644
 --- a/drivers/ufs/core/ufshcd-priv.h
 +++ b/drivers/ufs/core/ufshcd-priv.h
-@@ -494,9 +494,20 @@ static inline u32 ufshcd_mcq_get_sq_head_slot(struct ufs_hw_queue *q)
+@@ -499,9 +499,20 @@ static inline u32 ufshcd_mcq_get_sq_head_slot(struct ufs_hw_queue *q)
  }
  
  #if IS_ENABLED(CONFIG_RPMB)
@@ -66,7 +66,7 @@ diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
 index 111111111111..222222222222 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
-@@ -11587,9 +11587,20 @@ static int __init ufshcd_core_init(void)
+@@ -11637,9 +11637,20 @@ static int __init ufshcd_core_init(void)
  
  	ufs_debugfs_init();
  
@@ -88,7 +88,7 @@ index 111111111111..222222222222 100644
  	return ret;
  }
  
-@@ -11597,6 +11608,7 @@ static void __exit ufshcd_core_exit(void)
+@@ -11647,6 +11658,7 @@ static void __exit ufshcd_core_exit(void)
  {
  	ufs_debugfs_exit();
  	scsi_unregister_driver(&ufs_dev_wlun_template);
