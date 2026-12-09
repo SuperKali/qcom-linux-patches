@@ -205,8 +205,22 @@ def board_dt(family: str, target: str, work: Path) -> set[str]:
             scan(path.parent / inc)
 
     for board in boards_of(family, target):
-        scan(work / "arch/arm64/boot/dts" / board["dtb"].replace(".dtb", ".dts"))
+        for src in dtb_sources(work, board["dtb"]):
+            scan(src)
     return {str(p.relative_to(work)) for p in seen}
+
+
+def dtb_sources(work: Path, dtb: str) -> list[Path]:
+    """The .dts of a dtb, or for a dtb built from a base and overlays (name-dtbs := a.dtb b.dtbo in the Makefile)
+    the .dts and .dtso of each part."""
+    path = work / "arch/arm64/boot/dts" / dtb
+    if path.with_suffix(".dts").exists():
+        return [path.with_suffix(".dts")]
+    makefile = path.parent / "Makefile"
+    text = makefile.read_text(errors="replace") if makefile.exists() else ""
+    m = re.search(rf"^{re.escape(path.stem)}-dtbs\s*:?=\s*(.+)$", text, re.M)
+    parts = m.group(1).split() if m else []
+    return [path.parent / (Path(x).stem + (".dtso" if x.endswith(".dtbo") else ".dts")) for x in parts]
 
 
 def full_config(family: str, target: str, work: Path) -> dict[str, str]:
