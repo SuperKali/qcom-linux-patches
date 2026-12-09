@@ -118,3 +118,36 @@ def test_the_bump_flags_what_the_release_removed_that_our_patch_still_uses(tmp_p
     run("commit", "-qam", "backport gen2 again")
     tip = run("rev-parse", "HEAD")
     assert removed_uses(tmp_path, [old, new], {"0015-dts.patch": ours}, tip) == []  # another patch brings it back
+    assert removed_uses(tmp_path, [old, new], {"0015-dts.patch:1": new, "0015-dts.patch:2": ours}, ours) == [
+        {"patch": "0015-dts.patch", "token": "qcom/vpu/vpu20_p1_gen2_s6.mbn", "was": "vpu.c"}]  # first of two patches
+    drv.write_text(drv.read_text().replace("};", '\t"qcom/vpu/vpu20_p1_gen2_s6.mbn",\n};'))
+    run("commit", "-qam", "reapply gen2")
+    back = run("rev-parse", "HEAD")
+    assert removed_uses(tmp_path, [old, new], {"0015-dts.patch": ours, "0700-reapply.patch": back}, back) == []  # we put it back
+    run("reset", "-q", "--hard", ours)
+    dts.write_text('/ {\n\tfirmware-name = "qcom/vpu/vpu20_p1.mbn";\n};\n')
+    run("commit", "-qam", "dts: back to gen1")
+    later = run("rev-parse", "HEAD")
+    assert removed_uses(tmp_path, [old, new], {"0015-dts.patch": ours, "0016-dts.patch": later}, later) == []  # no use left
+
+
+def test_a_longer_name_does_not_hide_a_removed_one(tmp_path):
+    import subprocess
+
+    from qlp.release import removed_uses
+
+    run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp_path, check=True,  # noqa: E731
+                                    capture_output=True, text=True).stdout.strip()
+    run("init", "-q")
+    drv, use = tmp_path / "core.c", tmp_path / "use.c"
+    drv.write_text("int iris_detect_gen2(void);\n")
+    run("add", "."), run("commit", "-qm", "base")
+    old = run("rev-parse", "HEAD")
+    drv.write_text("int iris_detect_gen2_v2(void);\n")
+    run("commit", "-qam", "rename")
+    new = run("rev-parse", "HEAD")
+    use.write_text("int x(void) { return iris_detect_gen2(); }\n")
+    run("add", "."), run("commit", "-qm", "use it")
+    ours = run("rev-parse", "HEAD")
+    assert removed_uses(tmp_path, [old, new], {"0001-use.patch": ours}, ours) == [
+        {"patch": "0001-use.patch", "token": "iris_detect_gen2", "was": "core.c"}]
