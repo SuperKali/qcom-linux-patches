@@ -38,3 +38,7 @@ def test_kernel_builds_run_only_for_targets_whose_own_files_changed():
     assert plan(["families/qcs6490/targets/edge/kernel.config"])["build"] == [{"family": "qcs6490", "target": "edge"}]
     assert plan(["families/qrb2210/u-boot/archive/0001-x.patch"])["build"] == []
     assert len(plan(None)["build"]) == 6
+
+
+def test_docs_pages_are_linted_but_images_are_not():
+    assert plan(["docs/ai.md"])["lint"] and not plan(["docs/images/pipeline.png"])["lint"]
