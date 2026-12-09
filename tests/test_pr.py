@@ -1,3 +1,4 @@
+import json
 import subprocess as sp
 
 from qlp import pr
@@ -259,3 +260,25 @@ def test_bump_body_lists_the_patches_the_review_flagged():
     text = pr.bump_body(res, None)
     assert "against the release changes: 1 ok, 1 to check:" in text
     assert "- `0046-b.patch`, concern: apr_dev_release can run before remove" in text
+
+
+def test_pr_body_escapes_untrusted_subjects():
+    assert pr._esc("a|b @someone <script>") == "a\\|b &#64;someone &lt;script&gt;"
+    res = {"family": "qcs6490", "target": "edge", "branch": "linux-7.3.6", "repo": "https://github.com/radxa/kernel.git",
+           "source": "radxa", "candidates": [
+               {"sha": "a" * 40, "subject": "x: y @dev", "status": "picked", "reason": "touches x", "patch_file": "0119-x.patch",
+                "conflicts": []},
+               {"sha": "b" * 40, "subject": "z", "status": "conflict", "reason": "", "patch_file": "", "conflicts": ["f.c"]}]}
+    text = pr.body(res, pr.groups_of(res)[0], "https://paste.superkali.me/abc")
+    assert "@dev" not in text and "x: y &#64;dev" in text and "Full log: https://paste.superkali.me/abc" in text
+
+
+def test_qlp_pr_refuses_a_result_of_another_schema(tmp_path, monkeypatch):
+    from qlp import status
+
+    seen = []
+    monkeypatch.setattr(status, "update", lambda res, log_url, prs: seen.append(res))
+    path = tmp_path / "track.json"
+    path.write_text(json.dumps({"schema": 1, "family": "f", "target": "edge", "candidates": []}))
+    assert pr.open_or_update(str(path), None, "url") == []
+    assert seen and "schema 1" in seen[0]["crashed"]
