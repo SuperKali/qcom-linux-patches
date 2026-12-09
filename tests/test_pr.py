@@ -110,6 +110,20 @@ def test_a_merged_bump_moves_the_base_until_armbian_catches_up(tmp_path, monkeyp
     assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.3.9"
 
 
+
+def test_base_yaml_can_move_a_pinned_tag_to_the_stable_branch(tmp_path, monkeypatch):
+    from qlp import importer
+    fam = tmp_path / "f"
+    fam.mkdir()
+    monkeypatch.setattr(importer, "FAMILIES_DIR", tmp_path)
+    (fam / importer.LOCK_NAME).write_text("targets:\n  edge:\n    KERNELBRANCH: tag:v7.3.1\n")
+    (fam / importer.BASE_NAME).write_text("edge: branch:linux-7.3.y\n")
+    assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "branch:linux-7.3.y"
+    (fam / importer.LOCK_NAME).write_text("targets:\n  edge:\n    KERNELBRANCH: tag:v7.4.1\n")
+    assert importer.load_lock("f")["targets"]["edge"]["KERNELBRANCH"] == "tag:v7.4.1"
+    (fam / importer.LOCK_NAME).write_text("targets:\n  edge:\n    KERNELBRANCH: branch:linux-7.3.y\n")
+    assert importer.ahead("f", importer.load_lock("f", raw=True)) == {}
+
 def test_refresh_body_keeps_kernelbranch():
     res = {"family": "sc8280xp", "target": "edge", "bump": {
         "to": "v7.3.9", "base": "tag:v7.3.8", "kind": "refresh", "ref": "branch:linux-7.3.y", "total": 98,
