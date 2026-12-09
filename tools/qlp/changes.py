@@ -39,6 +39,6 @@ def plan(files: list[str] | None) -> dict:
         # compile what changed, only for targets whose own patches or config changed, never for a tooling change
         "build": [t for t in own if t["target"] != "u-boot"],
         "tests": files is None or any(f.startswith(TESTED) for f in files),
-        "lint": files is None or any(f.startswith(LINTED) for f in files),
+        "lint": files is None or any(f.startswith(LINTED) or (f.startswith("docs/") and f.endswith(".md")) for f in files),
         "files": len(files) if files is not None else "all",
     }
