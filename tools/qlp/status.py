@@ -15,6 +15,7 @@ import re
 import subprocess
 
 from . import log
+from .model import NEEDS_CALL
 from .commands import owners
 from .layout import REPO_ROOT
 
@@ -63,14 +64,14 @@ def problems_of(res: dict) -> list[str]:
 def fingerprint(res: dict) -> str:
     """Changes when a problem or an item that needs a human appears or goes away, not when wording or counts move."""
     keys = sorted(re.sub(r"\d+", "N", p) for p in problems_of(res))
-    keys += sorted(f"{c['status']}:{c['sha'][:12]}" for c in res.get("candidates", []) if c["status"] in ("conflict", "maybe"))
+    keys += sorted(f"{c['status']}:{c['sha'][:12]}" for c in res.get("candidates", []) if c["status"] in NEEDS_CALL)
     return hashlib.sha1("\n".join(keys).encode()).hexdigest()[:16]
 
 
 def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) -> str:
     fam = res["family"]
     cands = res.get("candidates", [])
-    need = [c for c in cands if c["status"] in ("conflict", "maybe")]
+    need = [c for c in cands if c["status"] in NEEDS_CALL]
     pending = [c for c in cands if c["status"] == "pending"]
     links = " · ".join(x for x in (f"[log]({log_url})" if log_url else "", f"[run]({run_url})" if run_url else "") if x)
     when = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -87,9 +88,9 @@ def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) 
         out += ["", "<details><summary>Where it crashed</summary>", "", "```", res["where"], "```", "", "</details>"]
     if need:
         out += ["", f"**{len(need)} {'item needs' if len(need) == 1 else 'items need'} your call**", "",
-                "Skip one for good in `decisions/" + fam + ".yaml`, or take it by hand.", "",
+                f"Skip one for good in `decisions/{fam}/{res['target']}.yaml`, or take it by hand.", "",
                 "| Upstream | Subject | Status | Why |", "|:--|:--|:--|:--|"]
-        out += [f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status']} | {_esc(c['reason'])} |" for c in need[:SHOW]]
+        out += [f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status'].replace('_', ' ')} | {_esc(c['reason'])} |" for c in need[:SHOW]]
         if len(need) > SHOW:
             out.append(f"| | | | and {len(need) - SHOW} more in the log |")
     explained = [c for c in need if c.get("compare")]
@@ -126,7 +127,7 @@ def update(res: dict, log_url: str | None, prs: list[str]) -> None:
     server, repo, run = (os.environ.get(k, "") for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
     run_url = f"{server}/{repo}/actions/runs/{run}" if server and repo and run else None
     text = render(res, log_url, run_url, prs)
-    attention = bool(problems_of(res) or any(c["status"] in ("conflict", "maybe") for c in res.get("candidates", [])))
+    attention = bool(problems_of(res) or any(c["status"] in NEEDS_CALL for c in res.get("candidates", [])))
     mention = " ".join(f"@{o}" for o in owners(fam))
     _gh("label", "create", LABEL[0], "--color", LABEL[1], "--description", LABEL[2], "--force")
     found = json.loads(_gh("issue", "list", "--label", LABEL[0], "--state", "all", "--limit", "50",

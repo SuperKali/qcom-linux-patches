@@ -32,6 +32,7 @@ from . import bump, commands, compare, describe, fixes, filetree, groups, kconfi
 from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
 from .importer import load_lock
 from .layout import REPO_ROOT, load_family, target_dir
+from .model import CONFLICTS, SCHEMA, Status
 
 sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
 from common.patching_utils import export_commit_as_patch  # noqa: E402
@@ -56,7 +57,7 @@ class Candidate:
     author: str
     paths: list[str]
     patch_id: str = ""
-    status: str = ""       # carried | ignored | skipped | assess | picked | maybe | pending | conflict
+    status: str = ""       # a model.Status value
     reason: str = ""
     evidence: str = ""
     ai: dict = field(default_factory=dict)
@@ -309,13 +310,13 @@ def _config_picks(res: TrackResult, work: Path, family: str, target: str, dry_ru
         text, dropped = kconfig.apply(path, options, work)
     except Exception as e:
         for c in picks:
-            c.status, c.reason = "conflict", f"kernel.config check failed: {log.redact(str(e))[:200]}"
+            c.status, c.reason = Status.BUILD_FAILED, f"kernel.config check failed: {log.redact(str(e))[:200]}"
         return
     for c in picks:
         lost = [k for k in c.kconfig if k in dropped]
         c.kconfig = {k: v for k, v in c.kconfig.items() if k not in dropped}
         if not c.kconfig:
-            c.status, c.reason = "conflict", f"olddefconfig drops {', '.join(f'CONFIG_{k}' for k in lost)} (unknown symbol or unmet dependency)"
+            c.status, c.reason = Status.BUILD_FAILED, f"olddefconfig drops {', '.join(f'CONFIG_{k}' for k in lost)} (unknown symbol or unmet dependency)"
             continue
         c.config_file = str(path.relative_to(REPO_ROOT))
         if lost:
@@ -343,7 +344,7 @@ def _split(res: TrackResult, applied: list, texts: dict[str, str], work: Path, s
             bad = _verify_order(family, target, base_sha, archive, mine) if mine else set()
             for s in g.shas:
                 if s in local and by[s].patch_file in bad:
-                    by[s].status, by[s].reason = "conflict", "does not apply alone in the order Armbian applies the patches"
+                    by[s].status, by[s].reason = Status.ORDER_FAILED, "does not apply alone in the order Armbian applies the patches"
                     _problem(res, f"{by[s].patch_file}: {by[s].reason}")
             g.shas = [s for s in g.shas if by[s].status == "picked"]
         plan = [g for g in plan if g.shas]
@@ -416,7 +417,7 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
         c.status, c.conflicts = "picked", []
         waits = sorted({blocked[p] for p in c.paths if p in blocked})
         if waits:
-            c.status, c.reason = "conflict", f"waits for {', '.join(w[:12] for w in waits)} (same files)"
+            c.status, c.reason = Status.WAITS, f"waits for {', '.join(w[:12] for w in waits)} (same files)"
             c.conflicts = [p for p in c.paths if p in blocked]
             blocked.update({p: c.sha for p in c.paths})
             continue
@@ -436,7 +437,7 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
             if conflicts and in_base(work, c.sha):
                 c.status, c.reason = "carried", "already in our tree in another form, the pick only conflicts on context"
                 continue
-            c.status, c.conflicts = "conflict", conflicts
+            c.status, c.conflicts = Status.CONFLICT, conflicts
             blocked.update({p: c.sha for p in c.paths})
             c.reason = f"conflicts in {', '.join(conflicts) or 'unknown files'}"
             continue
@@ -450,9 +451,9 @@ def picks_table(queue: list, applied: list, res: TrackResult) -> None:
     built = f"built in {ailog.duration(res.build_seconds)}" if res.build_seconds else "build check skipped"
     rows = [["[green]applied[/]", "", f"[bold]{len(applied)} commits[/]", built]]
     for c in queue:
-        if c.status == "conflict":
-            waits = c.reason.startswith("waits")
-            rows.append(["[dim]waits[/]" if waits else "[yellow]conflict[/]", c.sha[:12], escape(c.subject),
+        if c.status in CONFLICTS:
+            waits = c.status == Status.WAITS
+            rows.append(["[dim]waits[/]" if waits else f"[yellow]{c.status.replace('_', ' ')}[/]", c.sha[:12], escape(c.subject),
                          escape(c.reason.removeprefix("conflicts in ").replace(" (same files)", ""))])
         elif c.status == "carried":
             rows.append(["[dim]in tree[/]", c.sha[:12], escape(c.subject), "already in our tree"])
@@ -472,10 +473,10 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
     a, r = ailog.totals("assessment"), ailog.totals("review")
     verdict = {v: sum(1 for c in res.candidates if c.review.get("verdict") == v) for v in ("ok", "concern", "block")}
     rows = [["assessment", str(a.calls), ailog.tokens(a.output), ailog.duration(a.seconds),
-             f"[green]{len(res.by('picked')) + len(res.by('conflict'))} take[/]  [yellow]{len(res.by('maybe'))} maybe[/]  "
+             f"[green]{len(res.by('picked')) + sum(1 for c in res.candidates if c.status in CONFLICTS)} take[/]  [yellow]{len(res.by('maybe'))} maybe[/]  "
              f"[dim]{len(res.by('skipped'))} skip[/]"],
             ["cherry-pick", "", "", ailog.duration(res.build_seconds) if res.build_seconds else "",
-             f"[green]{sum(1 for c in res.candidates if c.patch_file)} applied[/]  [yellow]{len(res.by('conflict'))} conflict or waiting[/]  "
+             f"[green]{sum(1 for c in res.candidates if c.patch_file)} applied[/]  [yellow]{sum(1 for c in res.candidates if c.status in CONFLICTS)} conflict or waiting[/]  "
              f"[dim]{len(res.by('pending'))} pending[/]"],
             ["review", str(r.calls), ailog.tokens(r.output), ailog.duration(r.seconds),
              f"[green]{verdict['ok']} ok[/]  [yellow]{verdict['concern']} concern[/]  [red]{verdict['block']} block[/]"]]
@@ -711,7 +712,7 @@ def _sort_candidates(run: Run) -> None:
                 elif why.startswith("changes nothing"):
                     c.status, c.reason = "skipped", f"{why}, already in the release"
                 else:
-                    c.status, c.reason = "conflict", f"does not apply on {rng.release} with the shared patches: {why}"
+                    c.status, c.reason = Status.CONFLICT, f"does not apply on {rng.release} with the shared patches: {why}"
                 res.candidates.append(c)
         for sha in shas:
             c = commit_info(sha)
@@ -789,7 +790,7 @@ def _extra_sources(run: Run) -> None:
                           subject=f"overlay: {ch.name}: {ch.action} from {ft['id']}", url=ch.url, overlay=ch.path,
                           follows=f"{ft['id']}/{target}:{ch.name}:{ch.theirs}", reason=ch.reason)
             if ch.name in errors:
-                c.status, c.reason = "conflict", f"does not build or apply: {errors[ch.name]}"
+                c.status, c.reason = Status.BUILD_FAILED, f"does not build or apply: {errors[ch.name]}"
             elif ch.data:
                 c.status = "picked"
                 overlay_data[c.sha] = ch.data
@@ -870,7 +871,7 @@ def _maintainer_decisions(run: Run) -> None:
         log.info(f"{len(cmds)} maintainer commands found, not recorded in a dry run")
     ignore, take = load_decisions(family, target), load_decisions(family, target, "take")
     for c in res.candidates:
-        if c.status in ("assess", "maybe", "skipped", "pending", "conflict", "picked"):
+        if c.status in ("assess", "maybe", "skipped", "pending", "picked") or c.status in CONFLICTS:
             why = _ignored(c, target, ignore)
             if why:
                 c.status, c.reason = "ignored", why
@@ -987,7 +988,7 @@ def _pick_build_review(run: Run) -> list:
         queue = [c for c in queue if c.sha not in excluded]
     else:  # still excluding after the last round: propose nothing rather than patches nobody built and reviewed together
         for c, _ in applied:
-            c.status, c.reason, c.review = "conflict", f"still unstable after {ROUNDS} rounds of exclusions", {}
+            c.status, c.reason, c.review = Status.UNSTABLE, f"still unstable after {ROUNDS} rounds of exclusions", {}
         _problem(res, f"the picks never settled after {ROUNDS} build and review rounds, nothing proposed")
         applied = []
     return applied
@@ -1130,7 +1131,7 @@ def _blame(failed: dict[str, str], applied: list, per: dict, chain: set[str], wo
     out = {}
     for sha in build.culprits(failed, commits, chain):
         t = next((t for t in failed if t in per.get(sha, []) or t in ("prepare", "olddefconfig")), "")
-        out[sha] = ("conflict", f"does not build on our base: {t}")
+        out[sha] = (Status.BUILD_FAILED, f"does not build on our base: {t}")
     if out:
         return out
     head = git("rev-parse", "HEAD", cwd=work)
@@ -1141,7 +1142,7 @@ def _blame(failed: dict[str, str], applied: list, per: dict, chain: set[str], wo
         _problem(res, f"our series alone does not build {', '.join(sorted(alone))[:200]}, picks kept")
         return {}
     why = f"the build of {', '.join(sorted(failed))[:120]} fails with these picks and the cause is unclear"
-    return {c.sha: ("conflict", why) for c in commits}
+    return {c.sha: (Status.BUILD_FAILED, why) for c in commits}
 
 
 def _number_range(tconf: dict, source: dict) -> tuple[int, int] | None:
@@ -1210,7 +1211,7 @@ def _name_and_export(res: TrackResult, applied: list, work: Path, archive: Path,
             continue
         culprits = [c for c in live if c.patch_file in bad] or live
         for c in culprits:
-            c.status, c.reason = "conflict", "does not apply in the order Armbian applies the patches"
+            c.status, c.reason = Status.ORDER_FAILED, "does not apply in the order Armbian applies the patches"
             _problem(res, f"{c.patch_file}: {c.reason}")
     return texts
 
@@ -1273,5 +1274,5 @@ def explain_differences(res: TrackResult, cfg, tconf: dict, work: Path, series: 
 
 
 def save(res: TrackResult, path: Path) -> None:
-    path.write_text(json.dumps({**asdict(res), "candidates": [asdict(c) for c in res.candidates]}, indent=1))
+    path.write_text(json.dumps({"schema": SCHEMA, **asdict(res), "candidates": [asdict(c) for c in res.candidates]}, indent=1))
 
