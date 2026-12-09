@@ -72,13 +72,19 @@ def load_base(family: str) -> dict[str, str]:
 
 def ahead(family: str, lock: dict) -> dict[str, tuple[str, str]]:
     """Targets whose base here is newer than Armbian's: target -> (Armbian KERNELBRANCH, ours)."""
+    from .bump import FLOATING
     from .watch import base_version
 
     out = {}
     for target, ours in load_base(family).items():
         theirs = lock["targets"].get(target, {}).get("KERNELBRANCH", "")
-        if theirs and ours.partition(":")[0] == theirs.partition(":")[0] and base_version(ours) > base_version(theirs):
+        if not theirs or ours == theirs:
+            continue
+        same_kind = ours.partition(":")[0] == theirs.partition(":")[0]
+        if same_kind and base_version(ours) > base_version(theirs):
             out[target] = (theirs, ours)
+        elif FLOATING.match(ours) and theirs.startswith("tag:") and base_version(ours) >= base_version(theirs)[:2]:
+            out[target] = (theirs, ours)  # a pinned tag that now follows the stable branch of its series
     return out
 
 
