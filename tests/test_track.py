@@ -192,3 +192,28 @@ def test_board_dt_follows_a_dtb_built_from_a_base_and_overlays(tmp_path):
     (d / "board-extra.dtso").write_text("/dts-v1/;\n")
     assert dtb_sources(tmp_path, "qcom/board.dtb") == [d / "board-base.dts", d / "board-extra.dtso"]
     assert dtb_sources(tmp_path, "qcom/board-base.dtb") == [d / "board-base.dts"]
+
+
+def test_the_bump_plan_is_reused_while_its_inputs_stay_the_same(tmp_path, monkeypatch):
+    from qlp import bump, track
+
+    calls = []
+
+    def prepare(family, target, *a, **k):
+        calls.append(family)
+        return bump.BumpPlan(to="v9.9.9", base="tag:v9.9.8", manual=manual)
+
+    manual = {}
+    monkeypatch.setattr(track, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(track, "fetch_base", lambda src, ref: "abc")
+    monkeypatch.setattr(bump, "prepare", prepare)
+    job = ("tag:v9.9.8", "tag:v9.9.9", "v9.9.9", "bump")
+    assert track._bump_plan("qrb2210", "edge", job, {}, {}, set()).to == "v9.9.9"
+    assert track._bump_plan("qrb2210", "edge", job, {}, {}, set()).to == "v9.9.9" and len(calls) == 1
+    track._bump_plan("qrb2210", "edge", job, {}, {"0001-x.patch": {"text": "t"}}, set())
+    assert len(calls) == 2  # the open pull request changed a patch
+    manual["0002-y.patch"] = "conflicts in a.c, the AI budget ran out and the next run tries again"
+    job2 = ("tag:v9.9.8", "tag:v9.9.10", "v9.9.10", "bump")
+    track._bump_plan("qrb2210", "edge", job2, {}, {}, set())
+    track._bump_plan("qrb2210", "edge", job2, {}, {}, set())
+    assert len(calls) == 4  # a plan that waited for the budget is asked again
