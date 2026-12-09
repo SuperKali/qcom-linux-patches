@@ -246,6 +246,31 @@ def profile(family: str, target: str, base: str, chain: set[str], paths: list[st
     return out
 
 
+def _bump_plan(family: str, target: str, job: tuple, old: dict[str, str], kept: dict, gone: set) -> "bump.BumpPlan":
+    """bump.prepare, kept in the memo by its inputs: the release, our archive and what the open pull request did.
+    A plan that waited for the AI budget is not kept, the next run tries again."""
+    from .ai import memo
+    from .ai.config import load_config
+    from .ai.tasks import prompt_hash
+
+    cfg = load_config()
+    archive = target_dir(family, target) / "archive"
+    files = sorted(f for f in archive.rglob("*") if f.is_file())
+    content = memo.key(*(f"{f.relative_to(archive)}\0{f.read_bytes().hex()}" for f in files))
+    ai = f"{cfg.mode}:{bool(cfg.api_key)}:{cfg.model_for('resolve')}:{prompt_hash('T3', cfg.prompt_version)}"
+    k = memo.key("bump", family, target, *job, fetch_base(None, job[1]), content,
+                 json.dumps(kept, sort_keys=True), json.dumps(sorted(gone)), ai)
+    book = memo.Memo(REPO_ROOT / ".cache" / "ai")
+    hit = book.get("bump", k)
+    if hit:
+        log.ok("same release, archive and pull request as a previous run, its plan is reused")
+        return bump.BumpPlan(**hit)
+    plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe, kept, gone)
+    if not any("budget ran out" in why for why in plan.manual.values()):
+        book.put("bump", k, asdict(plan))
+    return plan
+
+
 BUMP_AI_CALLS = 5
 
 
@@ -549,7 +574,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
                 kept, gone = bump.from_branch(family, target) if bump.fetch_open(family, target) else ({}, set())
                 if kept or gone:
                     log.info(f"the open pull request already changed {', '.join(kept) or '-'} and dropped {', '.join(gone) or '-'}")
-                plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe, kept, gone)
+                plan = _bump_plan(family, target, job, old, kept, gone)
             res.bump = asdict(plan)
             res.notes.append(f"{plan.kind}: {plan.summary()}")
     except Exception as e:
