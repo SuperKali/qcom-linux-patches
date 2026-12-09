@@ -373,6 +373,39 @@ def _patch_name(work: Path, number: int, commit: str = "HEAD") -> str:
         return Path(out.splitlines()[-1]).name
 
 
+def _meaningful(line: str) -> bool:
+    return len(line) >= 12 and any(ch.isalnum() for ch in line)
+
+
+def _count(work: Path, rev: str, path: str, line: str) -> int:
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=work, capture_output=True, text=True, errors="replace")
+    return sum(1 for l in r.stdout.splitlines() if l.strip() == line) if r.returncode == 0 else 0
+
+
+def in_base(work: Path, sha: str) -> bool:
+    """The commit's change is already in our tree in another form: every meaningful line it adds is there as many more
+    times as in its own parent, or for a pure removal, every line it removes is gone. A stable release that took the
+    upstream version of a vendor fix makes the pick conflict on context although nothing is missing."""
+    diff = git("show", "--format=", "--no-renames", sha, cwd=work)
+    added: dict[tuple[str, str], int] = {}
+    removed: dict[tuple[str, str], int] = {}
+    old = new = None
+    for l in diff.splitlines():
+        if l.startswith("--- "):
+            old = l[6:] if l.startswith("--- a/") else None
+        elif l.startswith("+++ "):
+            new = l[6:] if l.startswith("+++ b/") else None
+        elif l.startswith("+") and new and _meaningful(l[1:].strip()):
+            added[(new, l[1:].strip())] = added.get((new, l[1:].strip()), 0) + 1
+        elif l.startswith("-") and old and _meaningful(l[1:].strip()):
+            removed[(old, l[1:].strip())] = removed.get((old, l[1:].strip()), 0) + 1
+    if added:
+        return all(_count(work, "HEAD", f, l) >= _count(work, f"{sha}^", f, l) + n for (f, l), n in added.items())
+    if removed:
+        return all(_count(work, "HEAD", f, l) <= max(0, _count(work, f"{sha}^", f, l) - n) for (f, l), n in removed.items())
+    return False
+
+
 def pick_all(queue: list, work: Path, series: str, limit: int, family: str, target: str, mark: bool = True) -> list:
     """Cherry-pick the queue onto the series commit in order. Returns (candidate, local sha) for each one applied."""
     git("reset", "-q", "--hard", series, cwd=work)
@@ -399,6 +432,9 @@ def pick_all(queue: list, work: Path, series: str, limit: int, family: str, targ
             subprocess.run(["git", "cherry-pick", "--abort"], cwd=work, capture_output=True)
             if not conflicts and ("empty" in r.stdout + r.stderr or "nothing to commit" in r.stdout + r.stderr):
                 c.status, c.reason = "carried", "already in our tree"
+                continue
+            if conflicts and in_base(work, c.sha):
+                c.status, c.reason = "carried", "already in our tree in another form, the pick only conflicts on context"
                 continue
             c.status, c.conflicts = "conflict", conflicts
             blocked.update({p: c.sha for p in c.paths})
