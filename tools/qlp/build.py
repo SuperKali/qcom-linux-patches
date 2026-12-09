@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import pwd
 import re
 import shutil
@@ -19,8 +20,17 @@ CROSS = "aarch64-linux-gnu-"
 ERROR = re.compile(r"(error:|Error \d|undefined reference|No rule to make target)", re.I)
 
 
+def native() -> bool:
+    """An arm64 host, such as the ubuntu-24.04-arm runner, builds with its own gcc."""
+    return platform.machine() in ("aarch64", "arm64")
+
+
 def available() -> bool:
-    return shutil.which(f"{CROSS}gcc") is not None
+    return native() or shutil.which(f"{CROSS}gcc") is not None
+
+
+def _cross() -> dict:
+    return {} if native() else {"CROSS_COMPILE": CROSS}
 
 
 # Variables make may see from our environment. Kernel trees hold third-party code, so tokens and keys never pass.
@@ -62,11 +72,11 @@ def make_cmd(*args: str, env: dict | None = None) -> list[str]:
 
 
 def olddefconfig(work: Path, text: str | None = None) -> dict[str, str]:
-    """Expand a config with olddefconfig for arm64, with the cross compiler the build uses when it is there, since
+    """Expand a config with olddefconfig for arm64, with the compiler the build uses (gcc cross, else clang), since
     some symbols depend on the toolchain. text replaces .config first. Returns the expanded config."""
     if text is not None:
         (work / ".config").write_text(text)
-    cross = [f"CROSS_COMPILE={CROSS}"] if available() else []
+    cross = [f"{k}={v}" for k, v in _cross().items()] if available() else (["LLVM=1"] if shutil.which("clang") else [])
     r = subprocess.run(make_cmd("-s", "ARCH=arm64", *cross, "olddefconfig"), cwd=work, env=clean_env(),
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
@@ -75,7 +85,7 @@ def olddefconfig(work: Path, text: str | None = None) -> dict[str, str]:
 
 
 def _env(work: Path) -> dict:
-    extra = {"ARCH": "arm64", "CROSS_COMPILE": CROSS, "KBUILD_BUILD_TIMESTAMP": "qlp", "KBUILD_BUILD_USER": "qlp",
+    extra = {"ARCH": "arm64", **_cross(), "KBUILD_BUILD_TIMESTAMP": "qlp", "KBUILD_BUILD_USER": "qlp",
              "KBUILD_BUILD_HOST": "qlp"}
     if shutil.which("ccache"):
         extra.update({"CCACHE_DIR": str(CACHE / "ccache"), "CCACHE_BASEDIR": str(work), "CCACHE_NOHASHDIR": "1",
@@ -83,10 +93,22 @@ def _env(work: Path) -> dict:
     return clean_env(extra)
 
 
+def _toolchain() -> list[str]:
+    """make variables for the compiler: the aarch64 gcc cross compiler Armbian uses, clang when only that is installed."""
+    ccache = "ccache " if shutil.which("ccache") else ""
+    if available():
+        return [f"CC={ccache}{'' if native() else CROSS}gcc"] if ccache else []
+    if shutil.which("clang") and shutil.which("ld.lld"):
+        return ["LLVM=1"] + ([f"CC={ccache}clang"] if ccache else [])
+    raise RuntimeError(f"no arm64 compiler: install {CROSS}gcc, or clang and lld")
+
+
 def _make(work: Path, *targets: str, timeout: int = 1800) -> tuple[bool, str, float]:
     start = time.monotonic()
-    cc = [f"CC=ccache {CROSS}gcc"] if shutil.which("ccache") else []
+    cc = _toolchain()
     env = _env(work)
+    if "LLVM=1" in cc:
+        env.pop("CROSS_COMPILE", None)
     r = subprocess.run(make_cmd(f"-j{os.cpu_count() or 2}", *cc, *targets, env=env), cwd=work, env=env, capture_output=True,
                        text=True, timeout=timeout)
     return r.returncode == 0, r.stdout + r.stderr, time.monotonic() - start
@@ -163,3 +185,23 @@ def culprits(failed: dict[str, str], commits: list, chain: set[str]) -> set[str]
             src = t[:-2]
             shas |= {c.sha for c in commits if any(p.startswith(src + ".") for p in c.paths)}
     return shas
+
+
+def full(work: Path, timeout: int = 7200, deb: Path | None = None, version: str = "") -> tuple[bool, str, float]:
+    """The whole kernel the way a board gets it: Image, modules and device trees, with the .config in work. With deb,
+    make bindeb-pkg builds the same and the linux-image and linux-headers packages are moved there."""
+    if deb is None:
+        return _make(work, "Image", "modules", "dtbs", timeout=timeout)
+    for old in work.parent.glob("*.deb"):
+        old.unlink()
+    # -d: the kernel only skips the build dependency check for source packages, and make already has what it needs
+    ok, output, secs = _make(work, "bindeb-pkg", f"LOCALVERSION={version}", "KDEB_SOURCENAME=linux-qlp", "DPKG_FLAGS=-d",
+                             timeout=timeout)
+    if ok:
+        deb.mkdir(parents=True, exist_ok=True)
+        for f in work.parent.glob("*.deb"):
+            if f.name.startswith(("linux-image-", "linux-headers-")) and "-dbg_" not in f.name:
+                shutil.move(str(f), deb / f.name)
+            else:
+                f.unlink()
+    return ok, output, secs

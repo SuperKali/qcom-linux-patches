@@ -254,6 +254,111 @@ def cmd_access_report(a: argparse.Namespace) -> int:
     return 0
 
 
+def _one_target(spec: str) -> tuple[str, str]:
+    fam, _, tgt = spec.partition("/")
+    if not tgt or tgt not in load_lock(fam)["targets"]:
+        raise SystemExit(f"unknown target {spec}, expected <family>/<target> such as qcs6490/edge")
+    return fam, tgt
+
+
+def cmd_edit(a: argparse.Namespace) -> int:
+    from .edit import edit
+
+    fam, tgt = _one_target(a.target)
+    try:
+        with log.group(f"Edit tree for {fam}/{tgt}"):
+            work, failed = edit(fam, tgt, force=a.force)
+    except RuntimeError as e:
+        log.error(str(e))
+        return 1
+    for name in failed:
+        log.warn(f"{name} does not apply on the base, it has no commit and save leaves the file as it is")
+    console.print(f"{work}\nOne commit per patch. Change them with git (rebase -i, commit --amend, new commits), "
+                  f"then run ./qlp save {a.target}.")
+    return 1 if failed else 0
+
+
+def cmd_save(a: argparse.Namespace) -> int:
+    from .edit import save
+
+    fam, tgt = _one_target(a.target)
+    try:
+        out = save(fam, tgt)
+    except RuntimeError as e:
+        log.error(str(e))
+        return 1
+    for kind in ("written", "added", "removed"):
+        for name in out[kind]:
+            console.print(f"{kind:<8} {name}")
+    if not any(out.values()):
+        console.print("the archive already matches the edit tree")
+    console.print(f"Check it with ./qlp apply-check --family {fam} --target {tgt}, then ./qlp build {a.target}.")
+    return 0
+
+
+def _changed_in(fam: str, tgt: str, base: str) -> tuple[set[str], bool]:
+    """Patch files of the target changed since base, and whether its dt/ or overlay/ files changed."""
+    import subprocess
+
+    from .layout import REPO_ROOT
+
+    folder = f"families/{fam}/targets/{tgt}/archive/"
+    r = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD", "--", folder], cwd=REPO_ROOT, capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"cannot diff against {base}: {r.stderr.strip()}")
+    files = [f.removeprefix(folder) for f in r.stdout.split()]
+    return {f for f in files if f.endswith(".patch") and "/" not in f}, any(f.startswith(("dt/", "overlay/")) for f in files)
+
+
+def cmd_build(a: argparse.Namespace) -> int:
+    from . import build
+    from .apply import apply_series, bare_files
+    from .gitops import fetch_base, worktree
+    from .layout import target_dir
+    from .track import board_dt, boards_of
+
+    fam, tgt = _one_target(a.target)
+    info = load_lock(fam)["targets"][tgt]
+    check = a.changed is not None  # an empty base (manual run) checks the config and make prepare only
+    changed, dt_changed = _changed_in(fam, tgt, a.changed) if a.changed and set(a.changed) != {"0"} else (set(), False)
+    paths: list[str] = []
+
+    def each(name: str, patch) -> None:
+        if name.split(":")[0] in changed:
+            paths.extend(getattr(patch, "all_file_names_touched", []))
+
+    with log.group(f"Apply {fam}/{tgt} on {info['KERNELBRANCH']}"):
+        work = worktree(f"build-{fam}-{tgt}", fetch_base(info.get("KERNELSOURCE"), info["KERNELBRANCH"]))
+        res = apply_series(fam, tgt, work, after_each=each if check else None)
+        if res.failed:
+            log.error(f"patches that do not apply: {', '.join(res.failed)}")
+            return 1
+        copied = bare_files(work, target_dir(fam, tgt) / "archive")
+    config = build.olddefconfig(work, (target_dir(fam, tgt) / "kernel.config").read_text())
+    if check:  # only what the change touches: the files it edits that our config builds, and the board dtbs
+        paths += copied if dt_changed else []
+        targets = build.targets_for(list(dict.fromkeys(paths)), work, config, board_dt(fam, tgt, work),
+                                    [b["dtb"] for b in boards_of(fam, tgt)])
+        with log.group(f"Compile what {len(changed)} changed patches touch: {len(targets)} targets"):
+            failed = build.build(work, targets)
+        if failed:
+            log.error(f"{len(failed)} of {len(targets)} targets do not compile: {', '.join(failed)}")
+            return 1
+        log.ok(f"{len(targets)} targets compile" if targets else "nothing the change touches is built by our config")
+        return 0
+    with log.group("Build Image, modules and device trees"):
+        deb = Path(a.deb).resolve() if a.deb else None
+        ok, output, secs = build.full(work, deb=deb, version=f"-{a.version}" if a.version else "")
+    if not ok:
+        log.error(f"build failed after {secs:.0f}s:\n{build.excerpt(output)}")
+        return 1
+    log.ok(f"built in {secs:.0f}s, tree in {work}")
+    for f in sorted(deb.glob("*.deb")) if deb else []:
+        log.ok(f"package {f}")
+    return 0
+
+
 def cmd_track(a: argparse.Namespace) -> int:
     from .ai.config import load_config
     from .layout import REPO_ROOT
@@ -303,12 +408,14 @@ def cmd_changes(a: argparse.Namespace) -> int:
     r.add("Tests and round trip", "yes" if p["tests"] else "no", "code, tests or patches changed" if p["tests"] else "nothing it covers changed")
     r.add("Lint published text", "yes" if p["lint"] else "no", "README or prompts changed" if p["lint"] else "no published text changed")
     r.add("Apply", str(len(p["apply"])), ", ".join(f"{t['family']}/{t['target']}" for t in p["apply"]) or "no patch changed")
+    r.add("Compile", str(len(p["build"])), ", ".join(f"{t['family']}/{t['target']}" for t in p["build"]) or "no kernel patch or config changed")
     r.note(f"Changed files: {p['files']}")
     r.print()
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"apply={json.dumps(p['apply'])}\n")
             f.write(f"has_apply={'true' if p['apply'] else 'false'}\n")
+            f.write(f"build={json.dumps([t['family'] + '/' + t['target'] for t in p['build']])}\n")
             f.write(f"tests={'true' if p['tests'] else 'false'}\n")
             f.write(f"lint={'true' if p['lint'] else 'false'}\n")
     return 0
@@ -356,6 +463,20 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--target", action="append", metavar="BRANCH", help="limit to one Armbian branch (repeatable)")
     sp.add_argument("-v", "--verbose", action="store_true", help="list every patch with fuzz or errors")
     add("docs", "Refresh the board table in README.md and .github/CODEOWNERS.", cmd_docs, armbian=False)
+    for name, help_, fn in (
+            ("edit", "Apply a target's series as git commits in a kernel tree, to change patches with git.", cmd_edit),
+            ("save", "Write the commits of the edit tree back to the target's patch files.", cmd_save),
+            ("build", "Build a target's kernel with its series and kernel.config, or with --changed only what a change touches.",
+             cmd_build)):
+        sp = sub.add_parser(name, help=help_, description=help_)
+        sp.add_argument("target", metavar="FAMILY/TARGET")
+        if name == "edit":
+            sp.add_argument("--force", action="store_true", help="start over even if the edit tree has unsaved commits")
+        if name == "build":
+            sp.add_argument("--changed", metavar="BASE", help="only compile what the patches changed since BASE touch")
+            sp.add_argument("--deb", metavar="DIR", help="also build linux-image and linux-headers packages into DIR")
+            sp.add_argument("--version", metavar="TAG", help="kernel version suffix for the packages, such as pr42")
+        sp.set_defaults(fn=fn)
     sp = sub.add_parser("lint-prose", help="Check text for em dashes, semicolons, emoji and chatbot wording.")
     sp.add_argument("files", nargs="+", metavar="FILE")
     sp.set_defaults(fn=cmd_lint_prose)
