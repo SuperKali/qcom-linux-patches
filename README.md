@@ -60,6 +60,7 @@ Anyone can push to a bot pull request. The bot stops pushing to a branch once a 
 - [docs/tracker.md](docs/tracker.md): what the nightly run does, the pull requests it opens, status issues and kernel bumps.
 - [docs/ai.md](docs/ai.md): where the AI helps, the checks every answer goes through, board profiles, providers and token use.
 - [docs/reference.md](docs/reference.md): commands, layout, labels and tests.
+- [docs/operations.md](docs/operations.md): secrets, the App, schedules, branch protection and caches.
 - [CONTRIBUTING.md](CONTRIBUTING.md): working on bot pull requests and sending your own.
 
 ## License
