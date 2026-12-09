@@ -282,3 +282,12 @@ def test_qlp_pr_refuses_a_result_of_another_schema(tmp_path, monkeypatch):
     path.write_text(json.dumps({"schema": 1, "family": "f", "target": "edge", "candidates": []}))
     assert pr.open_or_update(str(path), None, "url") == []
     assert seen and "schema 1" in seen[0]["crashed"]
+
+
+def test_bump_body_names_what_the_release_removed():
+    res = {"family": "f", "target": "edge", "bump": {
+        "base": "tag:v7.3.1", "to": "v7.3.8", "ref": "tag:v7.3.8", "kind": "bump", "drop": [], "refresh": {}, "resolved": {},
+        "manual": {}, "removed": [{"patch": "0015-dts.patch", "token": "qcom/vpu/vpu20_p1_gen2_s6.mbn", "was": "drivers/vpu.c"}]}}
+    text = pr.bump_body(res, None)
+    assert "v7.3.8 removed what this patch still uses" in text
+    assert "- `0015-dts.patch`: `qcom/vpu/vpu20_p1_gen2_s6.mbn` (was in `drivers/vpu.c`)" in text

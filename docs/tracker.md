@@ -37,7 +37,7 @@ People can push to any bot pull request. The bot never pushes over a branch that
 
 ## Kernel bumps
 
-When a newer release of the stable series is out, a `bump` pull request moves the target there. It drops the patches the release already carries, refreshes the ones that apply with fuzz and rebases the rest, with git first and the AI when git conflicts. A patch that still fails keeps it a draft. To finish one, push the fixed patch to the pull request branch, and the bot leaves the branch to you from then on. Merging it records the new base in `families/<family>/base.yaml`, and `qlp export` reminds you to set the same `KERNELBRANCH` in the Armbian family conf.
+When a newer release of the stable series is out, a `bump` pull request moves the target there. It drops the patches the release already carries, refreshes the ones that apply with fuzz and rebases the rest, with git first and the AI when git conflicts. A patch that still fails keeps it a draft. The pull request also names what the release removed while one of our patches still uses it, such as a firmware name, a compatible or a function. Such a patch applies cleanly and can still break, so it gets `needs-human`. To finish one, push the fixed patch to the pull request branch, and the bot leaves the branch to you from then on. Merging it records the new base in `families/<family>/base.yaml`, and `qlp export` reminds you to set the same `KERNELBRANCH` in the Armbian family conf.
 
 A target that follows the stable branch (`branch:linux-7.3.y`, the Armbian default) gets the same pull request as a refresh when a new release breaks a patch or makes it apply with fuzz. Until it is merged the bot works on the last release where the whole series applies. `KERNELBRANCH` stays as it is.
 
