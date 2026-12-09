@@ -42,3 +42,9 @@ def plan(files: list[str] | None) -> dict:
         "lint": files is None or any(f.startswith(LINTED) or (f.startswith("docs/") and f.endswith(".md")) for f in files),
         "files": len(files) if files is not None else "all",
     }
+
+
+def matrix() -> dict:
+    """The Track jobs: every kernel target of every family, and the families whose U-Boot branch is checked."""
+    track = [{"family": f, "target": t} for f in all_families() for t in load_lock(f)["targets"]]
+    return {"track": track, "jobs": len(track), "uboot": [f for f in all_families() if load_lock(f).get("uboot")]}

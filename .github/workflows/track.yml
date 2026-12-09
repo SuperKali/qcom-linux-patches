@@ -9,8 +9,30 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      track: ${{ steps.matrix.outputs.track }}
+      jobs: ${{ steps.matrix.outputs.jobs }}
+      uboot: ${{ steps.matrix.outputs.uboot }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up qlp
+        uses: ./.github/actions/setup
+
+      - name: List the targets
+        id: matrix
+        run: ./qlp matrix
+
   track:
     name: Track ${{ matrix.family }}/${{ matrix.target }}
+    needs: plan
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -22,33 +44,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { family: qcs6490, target: edge }
-          - { family: sc8280xp, target: edge }
-          - { family: qrb2210, target: edge }
-          - { family: sm8750, target: edge }
-          - { family: qcs6490, target: vendor }
-          - { family: sc8280xp, target: vendor }
+        include: ${{ fromJSON(needs.plan.outputs.track) }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up qlp
+        uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq acl gcc-aarch64-linux-gnu ccache flex bison bc libssl-dev libelf-dev >/dev/null
-
-      - name: Set up the log file
-        run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
+          apt: acl gcc-aarch64-linux-gnu ccache flex bison bc libssl-dev libelf-dev
 
       - name: Restore the caches
         id: cache
@@ -78,7 +84,7 @@ jobs:
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
           QLP_BUILD_USER: qlpbuild
           QLP_USAGE_ID: ${{ matrix.family }}-${{ matrix.target }}  # AI calls land in this job's usage folder
-          QLP_JOBS: 6  # matrix size, each job may use its share of the AI window
+          QLP_JOBS: ${{ needs.plan.outputs.jobs }}  # each job may use its share of the AI window
         run: ./qlp track --family ${{ matrix.family }} --target ${{ matrix.target }} --json "$RUNNER_TEMP/track.json"
 
       - name: Take back the compiler cache
@@ -114,12 +120,10 @@ jobs:
       - name: Get a bot token  # minted only now, the steps that run third-party code never hold it
         if: ${{ !cancelled() }}  # a crashed run still updates its status issue
         id: app_pr
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: ./.github/actions/bot-token
         with:
           client-id: ${{ vars.QLP_APP_CLIENT_ID }}
           private-key: ${{ secrets.QLP_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
 
       - name: Open or update the pull request and the status issue
         if: ${{ !cancelled() }}
@@ -128,11 +132,7 @@ jobs:
           QLP_TARGET: ${{ matrix.target }}
           QLP_STATUS_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ steps.app_pr.outputs.token }}
-          SLUG: ${{ steps.app_pr.outputs.app-slug }}
         run: |
-          uid=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
-          git config user.name "${SLUG}[bot]"
-          git config user.email "${uid}+${SLUG}[bot]@users.noreply.github.com"
           ./qlp pr --json "$RUNNER_TEMP/track.json" --log-url "${{ steps.log.outputs.url }}" \
             --push-url "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
@@ -157,23 +157,23 @@ jobs:
         run: .github/scripts/prune-caches.sh
 
   uboot:
-    name: Check U-Boot qrb2210
+    name: Check U-Boot ${{ matrix.family }}
+    needs: plan
+    if: needs.plan.outputs.uboot != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.plan.outputs.uboot) }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Set up qlp
+        uses: ./.github/actions/setup
 
       - name: Apply our patches on the branch tip Armbian builds
-        run: ./qlp apply-check --family qrb2210 --target u-boot --verbose
+        run: ./qlp apply-check --family ${{ matrix.family }} --target u-boot --verbose
