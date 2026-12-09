@@ -248,3 +248,14 @@ def test_only_an_owner_closing_a_pull_request_skips_its_patches(monkeypatch):
     assert commands.read("f", "edge") == []
     closer["login"] = "owner"
     assert [c["ref"] for c in commands.read("f", "edge")] == ["aaaaaaaaaaaa"]
+
+
+def test_bump_body_lists_the_patches_the_review_flagged():
+    res = {"family": "qrb2210", "target": "edge", "bump": {
+        "to": "v7.3.8", "base": "tag:v7.3.1", "total": 47, "drop": [], "refresh": {"0047-a.patch": "x"},
+        "resolved": {"0046-b.patch": {"text": "y", "how": "by hand", "notes": [], "confidence": "-"}}, "manual": {},
+        "review": {"0047-a.patch": {"verdict": "ok", "notes": []},
+                   "0046-b.patch": {"verdict": "concern", "notes": ["apr_dev_release can run before remove"]}}}}
+    text = pr.bump_body(res, None)
+    assert "against the release changes: 1 ok, 1 to check:" in text
+    assert "- `0046-b.patch`, concern: apr_dev_release can run before remove" in text

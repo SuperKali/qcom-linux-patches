@@ -54,6 +54,7 @@ review_recheck: [block]       # a concern names what to check in code the AI can
 summaries: true      # T4 writes the title and description of each pull request, cached by content
 summary_max_calls: 40   # T4 calls per run, so descriptions never take the whole run budget
 bump_max_calls: 5       # conflict resolutions one bump may ask for
+bump_review_max: 20     # refreshed or rebased patches of one bump that get an AI review, cached by content
 triage_batch: 10        # commits per assessment call on the first pass
 retry_days: 7           # an answer that failed with the same inputs is asked again after this long
 memo_days: 60           # cached answers no run read for this long are pruned

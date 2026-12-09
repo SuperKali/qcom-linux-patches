@@ -7,7 +7,7 @@ The AI helps where plain git gets stuck. It never decides on its own what gets m
 | T3 Base bump | one of our patches stops applying on a newer kernel | the refreshed patch, or "obsolete" |
 | T4 PR text | every new pull request | title, description, board test and risk |
 | T6 Relevance | every new commit that touches code we build or our device tree | take, skip or maybe, with the hardware it affects, kind, risk and dependencies |
-| T7 Review | backports that applied and built | ok, concern or block per patch, notes and a board test |
+| T7 Review | backports that applied and built, and our patches a bump refreshed or rebased | ok, concern or block per patch, notes and a board test |
 | T8 Copy check | a followed file (ROCKNIX patch, overlay) differs from its upstream | why our copy differs and whether to keep it |
 
 Every answer also lists the problems it found, how to fix each one, and the tests worth running on the board. Those end up in the pull request.
@@ -15,6 +15,8 @@ Every answer also lists the problems it found, how to fix each one, and the test
 ## How a commit is picked
 
 Relevance is decided in two steps. First, without any AI, each changed file is traced through the kernel Makefiles to the Kconfig symbol that builds it and checked against our full config, device tree files are checked against our board's include chain, and `Fixes:` tags are matched against the patches we carry. Commits that only touch code we do not build, or device trees of other boards, are skipped right there. Every other commit goes to T6 with that evidence, its message and an excerpt of the diff. Only the ones it takes are backported, then the touched objects and board DTBs are built with our config, and T7 reviews what built. A patch that fails the build or that the review blocks is taken out and the rest is rebuilt.
+
+A bump gets T7 too. Each of our patches it rebased, and each refreshed one whose files the release changed, is reviewed with the release diff of those files next to it, since a rebase can apply cleanly and still miss what the release changed around it. At most `bump_review_max` (20) per bump, and a flagged one marks the pull request `needs-human`.
 
 ## Checks on every answer
 

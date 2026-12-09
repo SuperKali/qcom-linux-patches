@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
 from common.patching_utils import export_commit_as_patch  # noqa: E402
 
 MAX_PER_RUN = 40
+RELEASE_LINES = 600  # release diff shown next to a bumped patch in its review
 IDENTITY = {"GIT_AUTHOR_NAME": "SuperKali", "GIT_AUTHOR_EMAIL": "hello@superkali.me",
             "GIT_COMMITTER_NAME": "SuperKali", "GIT_COMMITTER_EMAIL": "hello@superkali.me"}
 SUBJECT_PREFIX = re.compile(r"^(\[[^\]]*\]\s*|(FROMLIST|FROMGIT|UPSTREAM|BACKPORT|PENDING|ANDROID|WIP)\s*:\s*)+", re.I)
@@ -263,13 +264,18 @@ def _bump_plan(family: str, target: str, job: tuple, old: dict[str, str], kept: 
                  json.dumps(kept, sort_keys=True), json.dumps(sorted(gone)), ai)
     book = memo.Memo(REPO_ROOT / ".cache" / "ai")
     hit = book.get("bump", k)
-    if hit:
+    # the review reads the plan's commits, a plan without them or whose commits are gone is made again
+    if hit and hit.get("tip") and _has(hit["tip"]):
         log.ok("same release, archive and pull request as a previous run, its plan is reused")
         return bump.BumpPlan(**hit)
     plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe, kept, gone)
     if not any("budget ran out" in why for why in plan.manual.values()):
         book.put("bump", k, asdict(plan))
     return plan
+
+
+def _has(sha: str) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=KERNEL_GIT, capture_output=True).returncode == 0
 
 
 def _resolver(family: str, target: str):
@@ -994,6 +1000,63 @@ def _pick_build_review(run: Run) -> list:
     return applied
 
 
+RELEASE = ("\n\n=== the release changes to the same files, from {old} to {new}: check that the patch still holds "
+           "with them, also on error and teardown paths ===\n")
+BUMP_REASON = ("Our own patch, {how} onto {new}. The release changes to the files it touches follow the diff. "
+               "The bump is built by Verify, not in this check, so built is empty.")
+
+
+def release_diff(work: Path, span: list[str], files: list[str]) -> str:
+    """What the release changed in files, with whole functions when that fits."""
+    for ctx in ("--function-context", "--unified=3"):
+        diff = git("diff", ctx, span[0], span[1], "--", *files, cwd=work, check=False)
+        lines = [l for l in diff.splitlines() if not l.startswith(("index ", "+++", "---"))]
+        if len(lines) <= RELEASE_LINES:
+            return "\n".join(lines)
+    return "\n".join(lines[:RELEASE_LINES] + [f"... {len(lines) - RELEASE_LINES} more lines cut"])
+
+
+def _review_bump(run: Run) -> None:
+    """Our patches the bump refreshed or rebased get the same AI review as a backport, with the release changes
+    to the files they touch, since a rebase can apply cleanly and still miss what the release changed around it."""
+    b, cfg = (run.res.bump if run.res else None) or {}, run.cfg
+    if not b.get("commits") or not b.get("tip") or cfg is None:
+        return
+    try:
+        _review_bump_patches(run, b, cfg)
+    except Exception as e:  # the bump stays proposed without a review, the status issue says why
+        _problem(run.res, f"the AI review of the bump stopped: {log.redact(str(e))[:300]}")
+
+
+def _review_bump_patches(run: Run, b: dict, cfg) -> None:
+    how = {f: "refreshed" for f in b["refresh"]} | {f: f"rebased ({r['how']})" for f, r in b["resolved"].items()}
+    work = worktree(f"bump-{run.family}-{run.target}", b["tip"])  # a plan from the memo may come without its tree
+    new = b["to"]
+    applied, extra = [], {}
+    for f in (f for f in how if f in b["commits"]):
+        sha = b["commits"][f]
+        touched = git("show", "--format=", "--name-only", sha, cwd=work).split()
+        changes = release_diff(work, b["span"], touched)
+        if not changes and f in b["refresh"]:  # the fuzz came from our other patches, the release left these files alone
+            continue
+        c = Candidate(sha=sha, subject=git("log", "-1", "--format=%s", sha, cwd=work).strip(), author="", paths=touched,
+                      reason=BUMP_REASON.format(how=how[f], new=new), patch_file=f)
+        extra[sha] = RELEASE.format(old=b["base"].partition(":")[2] or b["base"], new=new) + changes if changes else ""
+        applied.append((c, sha))
+    if len(applied) > cfg.bump_review_max:
+        run.res.notes.append(f"bump review: {len(applied) - cfg.bump_review_max} patches over the limit of "
+                             f"{cfg.bump_review_max} not reviewed")
+        applied = applied[:cfg.bump_review_max]
+    if not applied:
+        return
+    ailog.section("AI review of the bump", f"{cfg.model_for('review')} · {len(applied)} of our patches on {new}")
+    items, _ = review(applied, work, run.family, new, run.prof, {}, cfg, REPO_ROOT / ".cache" / "ai", extra=extra)
+    name = {c.sha: c.patch_file for c, _ in applied}  # the schema wants a commit sha, the PR names the file
+    b["review"] = {name[s]: {k: i[k] for k in ("verdict", "notes", "test") if k in i} for s, i in items.items() if s in name}
+    if len(b["review"]) < len(applied):
+        run.res.notes.append(f"bump review: {len(applied) - len(b['review'])} patches wait for the AI")
+
+
 def _finish(run: Run) -> None:
     """Explain differing copies, name and export the picks, split them into pull requests and write the files."""
     family = run.family
@@ -1074,6 +1137,7 @@ def track(family: str, target: str, dry_run: bool = True, limit: int = MAX_PER_R
     _maintainer_decisions(run)
     _assess_candidates(run)
     run.picks = _pick_build_review(run)
+    _review_bump(run)
     _finish(run)
     return res
 
