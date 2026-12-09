@@ -180,3 +180,15 @@ def test_status_lists_the_picks_past_the_run_limit():
     text = render(res, None, None, [])
     assert "1 picked, past the patch limit of one run" in text and "radxa/kernel/commit/aa1b89e1c3b7" in text
     assert "1 commit waits for the AI" in text
+
+
+def test_board_dt_follows_a_dtb_built_from_a_base_and_overlays(tmp_path):
+    from qlp.track import dtb_sources
+
+    d = tmp_path / "arch/arm64/boot/dts/qcom"
+    d.mkdir(parents=True)
+    (d / "Makefile").write_text("dtb-y += board-base.dtb\nboard-dtbs := board-base.dtb board-extra.dtbo\n")
+    (d / "board-base.dts").write_text('#include "soc.dtsi"\n')
+    (d / "board-extra.dtso").write_text("/dts-v1/;\n")
+    assert dtb_sources(tmp_path, "qcom/board.dtb") == [d / "board-base.dts", d / "board-extra.dtso"]
+    assert dtb_sources(tmp_path, "qcom/board-base.dtb") == [d / "board-base.dts"]
