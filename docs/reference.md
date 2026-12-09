@@ -21,16 +21,22 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `./qlp labels` | Show the PR labels, `--repo` to sync them |
 | `./qlp lint-prose <file>` | Check text for em dashes, semicolons, emoji and chatbot wording |
 | `./qlp access-check` | Probe the git, lore and API channels the tracker reads from ([last result](access.md)) |
+| `./qlp matrix` | List the Track jobs, one per kernel target of every family, and the U-Boot checks |
 
 The repo commands take `--family <name>` (repeatable) to work on one family only.
 
 `apply-check` fetches the kernel bases from GitHub mirrors (gregkh/linux, radxa/kernel) and only applies the family series. The UNO Q U-Boot patches are applied the same way on the arduino/u-boot branch tip, in Verify and every night, because Armbian builds that branch unpinned. Armbian also applies a few extra driver patches first, so a full Armbian build is still the real test.
 
-Run the tests with:
+The tests and the code checks need the development packages:
 
 ```sh
+.venv/bin/pip install -r requirements-dev.txt
 QLP_ARMBIAN=<armbian/build clone> .venv/bin/python -m pytest -q tests
+.venv/bin/ruff check tools tests
+.venv/bin/actionlint
 ```
+
+`requirements.txt` keeps the same pins as armbian/build, since the modules under `tools/qlp/vendor_armbian` come from there.
 
 ## Pull request labels
 

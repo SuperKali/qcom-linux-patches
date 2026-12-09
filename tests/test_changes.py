@@ -24,8 +24,10 @@ def test_apply_code_or_unknown_base_checks_everything():
     assert len(plan(None)["apply"]) == 7 and plan(None)["tests"]
 
 
-def test_workflow_or_image_change_runs_nothing():
-    p = plan([".github/workflows/track.yml", "docs/images/pipeline.png"])
+def test_a_workflow_change_runs_the_checks_but_no_patches():
+    p = plan([".github/workflows/track.yml"])
+    assert p["apply"] == [] and p["tests"] and not p["lint"]
+    p = plan(["docs/images/pipeline.png"])
     assert p["apply"] == [] and not p["tests"] and not p["lint"]
 
 

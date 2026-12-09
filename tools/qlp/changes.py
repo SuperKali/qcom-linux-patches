@@ -10,7 +10,7 @@ from .layout import REPO_ROOT, all_families
 # A change here can alter how every series applies, so all targets are checked.
 APPLY_TOOLING = ("tools/qlp/apply.py", "tools/qlp/gitops.py", "tools/qlp/layout.py", "tools/qlp/vendor_armbian/",
                  "requirements.txt", ".github/workflows/verify.yml")
-TESTED = ("tools/", "tests/", "families/", "requirements.txt", ".github/workflows/verify.yml", ".github/CODEOWNERS")
+TESTED = ("tools/", "tests/", "families/", "requirements", "ruff.toml", ".github/")
 LINTED = ("README.md", "CONTRIBUTING.md", "tools/qlp/ai/prompts/", "tools/qlp/prose.py")
 
 

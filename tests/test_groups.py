@@ -42,11 +42,14 @@ def test_a_group_that_needs_another_one_is_merged(tmp_path):
     (w / "b.c").write_text("x\n")
     _git(w, "add", "."), _git(w, "commit", "-qm", "base")
     series = _git(w, "rev-parse", "HEAD")
-    (w / "a.c").write_text("one\ntwo\n"); _git(w, "commit", "-qam", "A1")
+    (w / "a.c").write_text("one\ntwo\n")
+    _git(w, "commit", "-qam", "A1")
     a1 = _git(w, "rev-parse", "HEAD")
-    (w / "b.c").write_text("y\n"); _git(w, "commit", "-qam", "B")
+    (w / "b.c").write_text("y\n")
+    _git(w, "commit", "-qam", "B")
     b = _git(w, "rev-parse", "HEAD")
-    (w / "a.c").write_text("one\ntwo\nthree\n"); _git(w, "commit", "-qam", "C needs A1")
+    (w / "a.c").write_text("one\ntwo\nthree\n")
+    _git(w, "commit", "-qam", "C needs A1")
     c = _git(w, "rev-parse", "HEAD")
     plan = [groups.Group("ga", "k1", ["A1"], paths=["a.c"]), groups.Group("gb", "k2", ["B"], paths=["b.c"]),
             groups.Group("gc", "k3", ["C"], paths=["a.c"])]

@@ -34,4 +34,5 @@ jobs:
         env:
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
           CHECK: ${{ inputs.check }}
-        run: ./qlp ai-probe $([ "$CHECK" = reasoning ] || echo "--$CHECK")
+        run: |
+          if [ "$CHECK" = reasoning ]; then ./qlp ai-probe; else ./qlp ai-probe "--$CHECK"; fi

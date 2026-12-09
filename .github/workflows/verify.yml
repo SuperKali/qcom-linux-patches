@@ -31,14 +31,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Set up qlp
+        uses: ./.github/actions/setup
 
       - name: Decide what to run
         id: plan
@@ -58,17 +52,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up qlp
+        uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-          cache: pip
+          requirements: requirements-dev.txt
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Check the code
+        if: needs.changes.outputs.tests == 'true'
+        run: ruff check --output-format github tools tests
 
-      - name: Set up the log file
-        run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
+      - name: Check the workflows
+        if: needs.changes.outputs.tests == 'true'
+        run: actionlint
 
       - name: Fetch armbian/build
         if: needs.changes.outputs.tests == 'true'
@@ -126,17 +121,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Set up the log file
-        run: echo "QLP_LOG_FILE=$RUNNER_TEMP/qlp.log" >> "$GITHUB_ENV"
+      - name: Set up qlp
+        uses: ./.github/actions/setup
 
       - name: Apply the series on its base
         run: ./qlp apply-check --family ${{ matrix.family }} --target ${{ matrix.target }} --verbose
