@@ -405,6 +405,21 @@ def cmd_pr(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_matrix(a: argparse.Namespace) -> int:
+    import json
+    import os
+
+    from .changes import matrix
+
+    m = matrix()
+    console.print(f"{m['jobs']} track jobs: {', '.join(t['family'] + '/' + t['target'] for t in m['track'])}")
+    console.print(f"U-Boot checks: {', '.join(m['uboot']) or 'none'}")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"track={json.dumps(m['track'])}\njobs={m['jobs']}\nuboot={json.dumps(m['uboot'])}\n")
+    return 0
+
+
 def cmd_changes(a: argparse.Namespace) -> int:
     import json
     import os
@@ -521,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--log-url", metavar="URL", help="full log link for the PR body")
     sp.add_argument("--push-url", required=True, metavar="URL", help="authenticated remote to push the bot branch to")
     sp.set_defaults(fn=cmd_pr)
+    sub.add_parser("matrix", help="List the Track jobs from the families (CI).").set_defaults(fn=cmd_matrix)
     sp = sub.add_parser("changes", help="Decide which Verify jobs a change needs.")
     sp.add_argument("--base", help="base commit (empty or zeros means check everything)")
     sp.add_argument("--head", default="HEAD")
