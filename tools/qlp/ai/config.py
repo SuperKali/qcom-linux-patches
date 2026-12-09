@@ -15,12 +15,12 @@ ENV = {"QLP_AI_MODE": "mode", "QLP_AI_API": "api", "QLP_AI_BASE_URL": "base_url"
 
 @dataclass
 class AIConfig:
-    mode: str = "local"                 # ci | local | off
+    mode: str = "ci"                    # ci: the AI answers when the key is set | off: never
     api: str = "anthropic"              # anthropic (Messages API) | openai (Chat Completions)
     base_url: str = "https://api.anthropic.com"  # anthropic: root without /v1, openai: root including the version
     auth: str = "x-api-key"             # x-api-key | bearer
     model: str = ""                     # default model, used for any task not listed in models
-    models: dict = field(default_factory=dict)  # per-task override by schema name: triage, summary, review, resolve, diagnose
+    models: dict = field(default_factory=dict)  # per-task override by schema name: triage, summary, review, resolve, compare
     api_key_env: str = "QLP_AI_API_KEY"  # name of the variable holding the key, never the key itself
     timeout_s: int = 600
     parallel: int = 3                   # AI calls in flight at once for one-commit jobs (review, second assessment pass)
@@ -39,7 +39,7 @@ class AIConfig:
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
     context_lines: int = 20             # lines around each conflict on the first try
     context_lines_retry: int = 80       # one retry when the model answers needs_context
-    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 6000, "diagnose": 1000, "triage": 4000, "review": 4000, "compare": 16000})
+    max_output_tokens: dict = field(default_factory=lambda: {"resolve": 8000, "summary": 6000, "triage": 4000, "review": 4000, "compare": 16000})
     max_tokens_field: str = "max_tokens"  # some OpenAI models want max_completion_tokens
     prompt_cache: bool = True           # mark the static system prompt as cacheable (Anthropic API)
     thinking: object = "default"        # default | disabled | enabled, or a dict per schema name like models
@@ -50,7 +50,6 @@ class AIConfig:
     review_recheck: list = field(default_factory=lambda: ["block"])  # verdicts that get the second look
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = True              # T4 pull request descriptions, one call per new group
-    triage: bool = True                 # T6 relevance triage of commits the filters could not decide
     prompt_version: str = "v2"
     extra_headers: dict = field(default_factory=dict)
 
@@ -72,8 +71,11 @@ class AIConfig:
         return self.effort
 
     @property
-    def provider_label(self) -> str:
-        return f"{self.api}:{self.model or '?'}"
+    def run_cap(self) -> int:
+        """Calls one job may make: max_calls_per_run, and never more than its share of the window when QLP_JOBS jobs
+        run side by side, since parallel jobs cannot see each other's calls."""
+        jobs = max(1, int(os.environ.get("QLP_JOBS", "1") or 1))
+        return min(self.max_calls_per_run, self.max_calls_per_window // jobs)
 
 
 def load_config() -> AIConfig:
@@ -98,7 +100,7 @@ def load_config() -> AIConfig:
         raise SystemExit(f"ai.yaml: unknown effort {bad[0]!r}")
     if set(cfg.review_recheck) - {"concern", "block"}:
         raise SystemExit("ai.yaml: review_recheck takes concern and block only")
-    for attr, allowed in (("mode", ("ci", "local", "off")), ("effort_field", ("reasoning_effort", "output_config")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
+    for attr, allowed in (("mode", ("ci", "off")), ("effort_field", ("reasoning_effort", "output_config")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
         if getattr(cfg, attr) not in allowed:
             raise SystemExit(f"ai.yaml: {attr} must be one of {', '.join(allowed)}, not {getattr(cfg, attr)!r}")
     return cfg

@@ -1,27 +1,27 @@
-# AI settings for conflict resolution, overlay merges, triage and build diagnosis.
+# AI settings for assessment, review, bump conflicts, pull request text and copy comparisons.
 # The key is never stored here: set the variable named in api_key_env (a GitHub secret in CI).
 # Any QLP_AI_MODE, QLP_AI_API, QLP_AI_BASE_URL, QLP_AI_MODEL or QLP_AI_AUTH variable overrides this file.
 #
 # Examples
 #   Anthropic   api: anthropic  base_url: https://api.anthropic.com       auth: x-api-key  model: claude-sonnet-5-5
-#   Z.ai GLM    api: anthropic  base_url: https://api.z.ai/api/anthropic  auth: bearer     model: glm-5.4       # default, for conflict resolution, review and build diagnosis
+#   Z.ai GLM    api: anthropic  base_url: https://api.z.ai/api/anthropic  auth: bearer     model: glm-5.4       # default for every task
 #   OpenAI      api: openai     base_url: https://api.openai.com/v1       model: <model>   max_tokens_field: max_completion_tokens
 #   Any other   api: openai     base_url: <root including /v1>            model: <model>
 
-mode: ci           # ci: run in the daily job | local: CI prepares tasks, qlp resolves them on your machine | off
+mode: ci           # ci: the AI answers when the key is set | off: never
 api: anthropic
 base_url: https://api.z.ai/api/anthropic
 auth: bearer
-model: glm-5.4       # default, for conflict resolution, review and build diagnosis
+model: glm-5.4       # default for every task
 api_key_env: QLP_AI_API_KEY
 
 # Token and quota limits
-max_calls_per_run: 110   # each lookup turn of a review is a call, 4 families run at the same time
+max_calls_per_run: 110   # each lookup turn of a review is a call, capped at the window share of each parallel job
 max_calls_per_window: 450     # calls in the last window_hours, across runs
 window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
 run_hours: 4.5                # later calls wait for the next night, so the AI window closes before the day
 review_tools: true            # the review greps and reads our tree and searches the vendor branch and mainline
-max_tool_turns: 8             # calls one review may spend on lookups
+max_tool_turns: 4             # calls one review may spend on lookups, at most 3 lookups per turn
 web_tools: true               # web search and web reader through the Z.ai MCP servers, kernel.org excluded
 web_calls_per_run: 5          # per family and run, MCP calls have their own monthly quota
 parallel: 1              # calls in flight per family, 4 in flight with the 4 families together, Z.ai answers 1302 above that
@@ -34,7 +34,6 @@ max_output_tokens:  # includes the reasoning tokens
   review: 16000
   resolve: 16000
   summary: 6000
-  diagnose: 8000
   compare: 16000
 
 prompt_cache: true
@@ -43,7 +42,6 @@ effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (
   triage: low        # 5-commit probe: low settled 4 of 5 like max at a tenth of the tokens, the 5th came back as maybe
   review: high       # first look at every backport, block verdicts go to review_escalate
   resolve: max
-  diagnose: high
   summary: low
   compare: high     # why our copy of a followed file differs, with lookups
 effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
@@ -51,6 +49,5 @@ triage_escalate: high         # maybe or low-confidence answers are asked again 
 review_escalate: max          # verdicts in review_recheck are asked again at this effort, one patch per call
 review_recheck: [block]       # a concern names what to check in code the AI cannot see, more reasoning does not change it
 summaries: true      # T4 writes the title and description of each pull request, cached by content
-triage: true
 compare_max_calls: 20   # explanations of differing copies per run, they run after the picks
 compare_tool_turns: 4   # lookup turns per explanation

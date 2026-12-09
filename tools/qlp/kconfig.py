@@ -11,7 +11,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import build, evidence
+from . import build
 
 DEFCONFIG = re.compile(r"^arch/[^/]+/configs/")
 ENABLE = re.compile(r"^\+(CONFIG_[A-Za-z0-9_]+)=([ym])\s*$", re.M)
@@ -42,12 +42,7 @@ def edit(text: str, options: dict[str, str]) -> str:
 
 
 def _olddefconfig(work: Path, text: str) -> dict[str, str]:
-    (work / ".config").write_text(text)
-    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", "olddefconfig"), cwd=work, env=build.clean_env(),
-                       capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        raise RuntimeError(f"olddefconfig failed: {r.stderr.strip()[-300:]}")
-    return evidence.load_config(work / ".config")
+    return build.olddefconfig(work, text)
 
 
 def _savedefconfig(work: Path, text: str) -> str:

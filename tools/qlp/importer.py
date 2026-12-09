@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import stat
@@ -144,13 +143,3 @@ def roundtrip_diff(repo: ArmbianRepo, family: str) -> list[str]:
         elif m.repo.read_bytes() != repo.show(m.armbian):
             problems.append(f"content differs: {m.armbian}")
     return problems
-
-
-def tree_hash(family: str) -> str:
-    """Stable hash of every mirrored file, used to detect series changes."""
-    h = hashlib.sha256()
-    for m in mirrors_for(family, load_lock(family)):
-        for rel, p in _repo_files(m).items():
-            h.update(f"{m.armbian}/{rel}\0".encode())
-            h.update(hashlib.sha256(p.read_bytes()).digest())
-    return h.hexdigest()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from .importer import load_lock
 from .layout import REPO_ROOT, all_families, load_family, target_dir

@@ -62,41 +62,6 @@ jobs:
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: track-${{ matrix.family }}-${{ matrix.target }}-
 
-      - name: Restore the AI usage of qcs6490-edge  # one step per family/target and the probe, the budget sums them
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/qcs6490-edge
-          key: ai-usage-qcs6490-edge-${{ github.run_id }}
-          restore-keys: ai-usage-qcs6490-edge-
-
-      - name: Restore the AI usage of sc8280xp-edge
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/sc8280xp-edge
-          key: ai-usage-sc8280xp-edge-${{ github.run_id }}
-          restore-keys: ai-usage-sc8280xp-edge-
-
-      - name: Restore the AI usage of qrb2210-edge
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/qrb2210-edge
-          key: ai-usage-qrb2210-edge-${{ github.run_id }}
-          restore-keys: ai-usage-qrb2210-edge-
-
-      - name: Restore the AI usage of sm8750-edge
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/sm8750-edge
-          key: ai-usage-sm8750-edge-${{ github.run_id }}
-          restore-keys: ai-usage-sm8750-edge-
-
-      - name: Restore the AI usage of probe
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/probe
-          key: ai-usage-probe-${{ github.run_id }}
-          restore-keys: ai-usage-probe-
-
       - name: Set up the build user  # make runs third-party code, keep it away from sudo and our environment
         run: |
           sudo useradd --system -M -d /nonexistent -s /usr/sbin/nologin qlpbuild
@@ -107,11 +72,13 @@ jobs:
           setfacl -m "d:u:qlpbuild:rwx,d:u:$(id -un):rwx" .cache/work  # kernel worktrees made later inherit this
 
       - name: Find, assess, build and review new commits
+        timeout-minutes: 300  # below the job limit, so the cache, log and status issue steps still run
         env:
           GH_TOKEN: ${{ github.token }}  # read only: public API reads and rate limits, nothing is written here
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
           QLP_BUILD_USER: qlpbuild
           QLP_USAGE_ID: ${{ matrix.family }}-${{ matrix.target }}  # AI calls land in this job's usage folder
+          QLP_JOBS: 6  # matrix size, each job may use its share of the AI window
         run: ./qlp track --family ${{ matrix.family }} --target ${{ matrix.target }} --json "$RUNNER_TEMP/track.json"
 
       - name: Take back the compiler cache
@@ -137,14 +104,6 @@ jobs:
             .cache/ccache
             .cache/ai
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
-
-      - name: Save the AI usage of this job  # other jobs and the next run count these calls in their budget
-        if: always()
-        continue-on-error: true  # nothing to save when no AI call was made yet
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/ai/usage/${{ matrix.family }}-${{ matrix.target }}
-          key: ai-usage-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
 
       - name: Upload the full log
         if: always()

@@ -19,7 +19,7 @@ from .groups import Group, prefix
 
 MAX_MESSAGE = 1500
 MAX_COMMITS = 12
-MAX_CALLS = 40   # descriptions are outside the per-run budget, so they get their own cap
+MAX_CALLS = 40   # descriptions also count in the run budget, this keeps them from taking all of it
 
 
 TRAILER = re.compile(r"^[A-Za-z-]+: \S")

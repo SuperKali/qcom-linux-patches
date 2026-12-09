@@ -1,4 +1,4 @@
-from qlp import hwprofile, layout
+from qlp import hwprofile
 
 
 def test_summarize_dt_splits_external_chips_and_soc_blocks():

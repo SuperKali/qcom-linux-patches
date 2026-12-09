@@ -39,9 +39,6 @@ jobs:
           git clone --quiet --filter=blob:none --no-checkout https://github.com/armbian/build.git ../armbian-build
           git -C ../armbian-build remote rename origin upstream
 
-      - name: Show what changed
-        run: ./qlp reconcile --armbian ../armbian-build --ref upstream/main
-
       - name: Get a bot token
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

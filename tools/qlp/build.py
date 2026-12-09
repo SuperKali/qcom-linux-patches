@@ -61,6 +61,19 @@ def make_cmd(*args: str, env: dict | None = None) -> list[str]:
     return untrusted_cmd("make", *args, env=env)
 
 
+def olddefconfig(work: Path, text: str | None = None) -> dict[str, str]:
+    """Expand a config with olddefconfig for arm64, with the cross compiler the build uses when it is there, since
+    some symbols depend on the toolchain. text replaces .config first. Returns the expanded config."""
+    if text is not None:
+        (work / ".config").write_text(text)
+    cross = [f"CROSS_COMPILE={CROSS}"] if available() else []
+    r = subprocess.run(make_cmd("-s", "ARCH=arm64", *cross, "olddefconfig"), cwd=work, env=clean_env(),
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(f"olddefconfig failed: {r.stderr.strip()[-300:]}")
+    return evidence.load_config(work / ".config")
+
+
 def _env(work: Path) -> dict:
     extra = {"ARCH": "arm64", "CROSS_COMPILE": CROSS, "KBUILD_BUILD_TIMESTAMP": "qlp", "KBUILD_BUILD_USER": "qlp",
              "KBUILD_BUILD_HOST": "qlp"}

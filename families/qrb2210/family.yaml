@@ -30,24 +30,6 @@ targets:
           - drivers/soc/qcom/
           - sound/soc/qcom/
 
-      - id: arduino-overlays
-        kind: file-tree
-        repo: https://github.com/arduino/linux-qcom.git
-        ref_pattern: '^qcom-v7\.3\.\d+-arduino$'
-        path: arch/arm64/boot/dts/qcom
-        include: ['qrb2210-arduino-imola-*.dtso']
-        requires:
-          - overlay-directories
-          - general-dtc-enable-symbols-node.patch
-          - CONFIG_OF_OVERLAY
-
-      - id: stable
-        kind: base-bump
-        tag_pattern: '^v7\.3\.\d+$'
-
-      - id: lore
-        kind: lore
-
 uboot:
   sources:
     - id: arduino-uboot

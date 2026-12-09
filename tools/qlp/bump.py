@@ -28,26 +28,6 @@ sys.path.insert(0, str(Path(__file__).parent / "vendor_armbian"))
 from common.patching_utils import export_commit_as_patch  # noqa: E402
 
 
-@dataclass
-class BumpCheck:
-    to: str
-    applied: int = 0
-    total: int = 0
-    drop: list[str] = field(default_factory=list)     # already in the new base
-    rebase: list[str] = field(default_factory=list)   # does not apply any more
-    fuzz: int = 0
-
-    def summary(self) -> str:
-        parts = [f"on {self.to} {self.applied - self.fuzz} of {self.total} patches apply cleanly"]
-        if self.fuzz:
-            parts.append(f"{self.fuzz} with fuzz")
-        if self.drop:
-            parts.append(f"{len(self.drop)} already in {self.to} and can be dropped: {', '.join(self.drop)}")
-        if self.rebase:
-            parts.append(f"{len(self.rebase)} need a rebase: {', '.join(self.rebase)}")
-        return ", ".join(parts)
-
-
 def classify(work: Path, archive: Path, failed: list[str]) -> tuple[list[str], list[str]]:
     """Split failed patches into already applied (a reverse dry run succeeds) and needing a rebase."""
     drop, rebase = [], []
@@ -95,22 +75,6 @@ def newest(kernelbranch: str, tags: list[str] | None = None) -> str | None:
     newer = sorted((t for t in tags if watch._key(t)[:2] == ours[:2] and len(watch._key(t)) == 3 and watch._key(t) > ours),
                    key=watch._key)
     return newer[-1] if newer else None
-
-
-def check(family: str, target: str, kernelbranch: str, tags: list[str] | None = None) -> BumpCheck | None:
-    """None when the base is not a stable tag or is already the newest one."""
-    to = newest(kernelbranch, tags)
-    if not to:
-        return None
-    archive = target_dir(family, target) / "archive"
-    sha = fetch_base(None, f"tag:{to}")
-    wt = worktree(f"bump-{family}-{target}", sha)
-    res = apply_series(family, target, wt, archive)
-    out = BumpCheck(to=to, applied=res.applied, total=res.total,
-                    fuzz=sum(1 for t in res.problems.values() if "needs_rebase" in t))
-    out.drop, out.rebase = classify(wt, archive, res.failed)
-    log.info(f"bump check: {out.summary()}")
-    return out
 
 
 @dataclass

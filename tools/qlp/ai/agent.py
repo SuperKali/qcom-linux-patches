@@ -148,7 +148,8 @@ class Toolbox:
                     "discussion, a newer revision of a series, a datasheet or another distribution's patch.")
             extra.append({"name": ours, "description": (spec.get("description") or ours)[:400] + hint,
                           "input_schema": spec.get("inputSchema") or {"type": "object", "properties": {}}})
-        return TOOLS + extra
+        missing = {"our_patch": not self.series, "armbian_history": not self.armbian_dir, "vendor_commits": not self.vendor_range}
+        return [t for t in TOOLS if not missing.get(t["name"])] + extra
 
     def _web_call(self, ours: str, args: dict) -> str:
         server, spec = self.web[ours]

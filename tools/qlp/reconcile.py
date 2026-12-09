@@ -9,6 +9,7 @@ commit only when nothing conflicts, so an unresolved change is offered again on 
 
 from __future__ import annotations
 
+import json
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -19,9 +20,8 @@ import yaml
 from . import log
 from .armbian import ArmbianRepo
 from .importer import LOCK_NAME, _repo_files, _write, load_lock, resolve_lock
-from .labels import labels_for
 from .layout import FAMILIES_DIR, REPO_ROOT, mirrors_for
-from .pr import SOB, _from_main, _gh, _git, _snapshot, _staged
+from .pr import SOB, _ensure, _from_main, _gh, _git, _push, _snapshot, _staged
 
 
 @dataclass
@@ -178,7 +178,8 @@ def body(results: list[FamilyResult]) -> str:
 def open_pr(results: list[FamilyResult], push_url: str) -> str:
     """One rolling PR for every family, branch bot/armbian-import."""
     branch = "bot/armbian-import"
-    existing = _gh("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", ".[0].number")
+    found = json.loads(_gh("pr", "list", "--head", branch, "--state", "open", "--json", "number,labels") or "[]")
+    existing = str(found[0]["number"]) if found else ""
     changed = [r for r in results if r.changes or r.facts]
     if not changed:
         if existing:
@@ -204,17 +205,21 @@ def open_pr(results: list[FamilyResult], push_url: str) -> str:
     if not _staged() and subprocess.run(["git", "diff", "--quiet", "refs/remotes/origin/main", "HEAD"], cwd=REPO_ROOT).returncode == 0:
         log.ok("nothing to commit after the merge")
         return existing or ""
-    _git("push", "-q", "--force", push_url, f"HEAD:refs/heads/{branch}")
+    if not _push(branch, push_url, found[0] if found else None):
+        log.ok(f"#{existing} already carries this import")
     text = body(changed)
     body_file = REPO_ROOT / ".cache" / "armbian-import.md"
     body_file.parent.mkdir(parents=True, exist_ok=True)
     body_file.write_text(text)
     labels = ["bot", "armbian-import"] + (["needs-human"] if any(r.conflicts for r in changed) else [])
     labels += [f"family: {r.family}" for r in changed]
-    labels_for("armbian-import", changed[0].family, next(iter(load_lock(changed[0].family)["targets"])), set())  # names exist
+    _ensure(labels)
     title = "Import changes made in armbian/build" + (f" ({', '.join(r.family for r in changed)})")
     if existing:
-        _gh("pr", "edit", existing, "--title", title, "--body-file", str(body_file), *sum((["--add-label", l] for l in labels), []))
+        have = {l["name"] for l in found[0].get("labels", [])}
+        stale = [l for l in have if (l == "needs-human" or l.startswith("family: ")) and l not in labels]
+        _gh("pr", "edit", existing, "--title", title, "--body-file", str(body_file), *sum((["--add-label", l] for l in labels), []),
+            *sum((["--remove-label", l] for l in stale), []))
         return existing
     return _gh("pr", "create", "--head", branch, "--base", "main", "--title", title, "--body-file", str(body_file),
                *sum((["--label", l] for l in labels), []))
