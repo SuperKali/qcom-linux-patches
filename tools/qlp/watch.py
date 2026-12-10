@@ -8,7 +8,8 @@ Returns (problems, notes): problems keep the status issue open, notes are only s
 from __future__ import annotations
 
 import re
-import subprocess
+
+from .gitops import ls_remote
 
 STABLE = "https://github.com/gregkh/linux"
 VERSION = re.compile(r"(\d+)")
@@ -19,12 +20,12 @@ def _key(name: str) -> tuple[int, ...]:
 
 
 def _tags(repo: str, glob: str) -> list[str]:
-    out = subprocess.run(["git", "ls-remote", "--tags", "--refs", repo, glob], capture_output=True, text=True, timeout=120).stdout
+    out = ls_remote("--tags", "--refs", repo, glob)
     return [l.split("refs/tags/", 1)[1] for l in out.splitlines() if "refs/tags/" in l]
 
 
 def _heads(repo: str) -> list[str]:
-    out = subprocess.run(["git", "ls-remote", "--heads", repo], capture_output=True, text=True, timeout=120).stdout
+    out = ls_remote("--heads", repo)
     return [l.split("refs/heads/", 1)[1] for l in out.splitlines() if "refs/heads/" in l]
 
 

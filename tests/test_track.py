@@ -1,5 +1,7 @@
 """Tracker helpers, no network."""
 
+import pytest
+
 from qlp.track import Candidate, _ignored, _version_key, norm_subject
 
 
@@ -73,3 +75,25 @@ def test_an_overlay_of_our_board_counts_as_our_device_tree(tmp_path):
     assert ev.board_dt == ["arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a-kvm.dtso"]
     other = collect(["arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6b.dts"], "", tmp_path, {}, {dts}, set(), str)
     assert other.verdict()[0] == "skip"
+
+
+def test_ls_remote_is_asked_again_after_a_timeout(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    from qlp import gitops
+
+    calls = []
+
+    def fake(argv, **kw):
+        calls.append(argv)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        return SimpleNamespace(returncode=0, stdout="abc\trefs/heads/main\n", stderr="")
+    monkeypatch.setattr(gitops.subprocess, "run", fake)
+    monkeypatch.setattr(gitops.time, "sleep", lambda s: None)
+    assert gitops.ls_remote("--heads", "u") == "abc\trefs/heads/main\n" and len(calls) == 2
+    calls.clear()
+    monkeypatch.setattr(gitops.subprocess, "run", lambda argv, **kw: SimpleNamespace(returncode=128, stdout="", stderr="fatal: x"))
+    with pytest.raises(RuntimeError, match="fatal: x, 3 tries"):
+        gitops.ls_remote("--heads", "u")

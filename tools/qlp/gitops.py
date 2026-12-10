@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from .layout import REPO_ROOT
@@ -13,6 +14,22 @@ KERNEL_GIT = CACHE / "kernel.git"
 
 # Stable tags and linux-X.Y.y branches, served by GitHub (no kernel.org web endpoints).
 DEFAULT_KERNEL_SOURCE = "https://github.com/gregkh/linux.git"
+
+
+def ls_remote(*args: str, tries: int = 3, timeout: int = 60, wait: float = 10) -> str:
+    """git ls-remote, asked again after a timeout or a failure, since one slow answer used to end the run."""
+    err = ""
+    for n in range(tries):
+        try:
+            r = subprocess.run(["git", "ls-remote", *args], capture_output=True, text=True, timeout=timeout)
+            if r.returncode == 0:
+                return r.stdout
+            err = r.stderr.strip()[-300:]
+        except subprocess.TimeoutExpired:
+            err = f"timed out after {timeout} s"
+        if n + 1 < tries:
+            time.sleep(wait)
+    raise RuntimeError(f"git ls-remote {' '.join(args)}: {err}, {tries} tries")
 
 
 def git(*args: str, cwd: Path | None = None, check: bool = True) -> str:
