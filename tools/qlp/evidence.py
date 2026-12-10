@@ -139,9 +139,11 @@ def is_built(tree: Path, rel: str, config: dict[str, str], depth: int = 0) -> tu
 def collect(paths: list[str], message: str, tree: Path, config: dict[str, str], board_dt: set[str],
             our_subjects: set[str], norm) -> Evidence:
     ev = Evidence()
+    stems = {Path(b).stem for b in board_dt if b.endswith(".dts")}
     for p in paths:
         if p.startswith("arch/arm64/boot/dts/"):
-            (ev.board_dt if p in board_dt else ev.other_dt).append(p)
+            ours = p in board_dt or any(Path(p).name.startswith(f"{s}-") for s in stems)  # an overlay of our board
+            (ev.board_dt if ours else ev.other_dt).append(p)
         elif p.endswith(CODE_EXT):
             built, sym = is_built(tree, p, config)
             if built is None:

@@ -61,3 +61,15 @@ def test_board_dt_follows_a_dtb_built_from_a_base_and_overlays(tmp_path):
     (d / "board-extra.dtso").write_text("/dts-v1/;\n")
     assert dtb_sources(tmp_path, "qcom/board.dtb") == [d / "board-base.dts", d / "board-extra.dtso"]
     assert dtb_sources(tmp_path, "qcom/board-base.dtb") == [d / "board-base.dts"]
+
+
+def test_an_overlay_of_our_board_counts_as_our_device_tree(tmp_path):
+    from qlp.evidence import collect
+
+    dts = "arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts"
+    ev = collect(["arch/arm64/boot/dts/qcom/Makefile", "arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a-kvm.dtso"],
+                 "", tmp_path, {}, {dts}, set(), str)
+    assert ev.verdict()[0] == "assess"
+    assert ev.board_dt == ["arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a-kvm.dtso"]
+    other = collect(["arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6b.dts"], "", tmp_path, {}, {dts}, set(), str)
+    assert other.verdict()[0] == "skip"
