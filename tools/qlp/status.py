@@ -69,8 +69,10 @@ def problems_of(res: dict) -> list[str]:
 
 def settled(c: dict) -> bool:
     """A copy the AI compared with upstream and found nothing to take in. Comes back when upstream changes it."""
-    items = (c.get("compare") or {}).get("items") or []
-    return c["status"] == "maybe" and bool(items) and all(i["verdict"] == "keep-ours" for i in items)
+    compared = c.get("compare") or {}
+    items = compared.get("items") or []
+    return (c["status"] == "maybe" and bool(items) and not compared.get("partial")
+            and all(i["verdict"] == "keep-ours" for i in items))
 
 
 def needs_call(c: dict) -> bool:
