@@ -23,8 +23,7 @@ targets:
         kind: vendor-branch
         repo: https://github.com/radxa/kernel.git
         branch_pattern: '^linux-7\.3\.\d+$'
-        # Commits touching these are taken without triage. Everything else goes
-        # through the compatible-string match and, if still unclear, the AI triage.
+        # Usual paths of the family: they go into the AI profile, and a skip that touches them gets a second look.
         paths:
           - arch/arm64/boot/dts/qcom/qcs6490*
           - arch/arm64/boot/dts/qcom/qcm6490*
