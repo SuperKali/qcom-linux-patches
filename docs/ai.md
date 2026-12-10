@@ -21,7 +21,7 @@ A bump gets T7 too. Each of our patches it rebased, and each refreshed one whose
 
 ## How the AI investigates
 
-Assessment, review, verification and the copy check work like a maintainer at a terminal. The model gets a read-only shell on the runner and runs whatever it needs: `git log`, `show`, `blame` and `grep` on our tree with the series applied, the vendor range, the patch files and the decisions in this repository. It also has mainline and armbian/build on GitHub, and web search when `web_tools` is on. In CI the shell runs as the `qlpai` user, with no network, no environment and no write access, so neither the key nor the tree is at risk. Without that user the shell is not offered in CI at all.
+Assessment, review, verification and the copy check work like a maintainer at a terminal. The model gets a read-only shell on the runner and runs whatever it needs: `git log`, `show`, `blame` and `grep` on our tree with the series applied, the vendor range, the patch files and the decisions in this repository. It also has mainline and armbian/build on GitHub, and web search when `web_tools` is on. In CI the shell runs as the `qlpai` user in its own network and process namespace, with no environment and no write access, so neither the key nor the tree is at risk. Without that user the shell is not offered, unless `QLP_AI_UNSAFE_SHELL=1` is set for a local run, where the commands run as you.
 
 There is no fixed number of lookups. A task investigates until it can answer, for at most `task_minutes`. When the conversation gets close to the context window (`context_tokens` times `compact_at`), the model writes notes on what it found and goes on from those notes, the way a long chat session compacts.
 
