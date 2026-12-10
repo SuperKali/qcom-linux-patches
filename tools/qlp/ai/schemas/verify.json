@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["notes"],
+  "properties": {
+    "notes": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["note", "verdict", "cause", "evidence"],
+        "properties": {
+          "note": {"type": "string", "maxLength": 240, "clip": true},
+          "verdict": {"type": "string", "enum": ["confirmed", "refuted", "unproven"]},
+          "cause": {"type": "string", "enum": ["release", "patch", "preexisting", "unknown"]},
+          "evidence": {"type": "string", "maxLength": 400, "clip": true}
+        }
+      }
+    }
+  }
+}

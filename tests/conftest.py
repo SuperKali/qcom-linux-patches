@@ -44,3 +44,15 @@ def no_git_on_this_checkout(tmp_path, monkeypatch):
     from qlp.publish import branches
 
     monkeypatch.setattr(branches, "REPO_ROOT", tmp_path / "not-a-repo")
+
+
+@pytest.fixture(autouse=True)
+def local_shell(monkeypatch):
+    """The AI shell runs as the caller in tests, also on CI, and the provider quota is never fetched."""
+    from qlp.ai import quota
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("QLP_AI_USER", raising=False)
+    monkeypatch.setitem(quota._CACHE, "at", 0.0)
+    monkeypatch.setitem(quota._CACHE, "value", None)
+    monkeypatch.setattr(quota, "url", lambda cfg: "")

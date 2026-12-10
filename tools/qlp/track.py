@@ -290,9 +290,10 @@ def _resolver(family: str, target: str):
     left = [cfg.bump_max_calls]
 
     def resolve(name: str, patch_text: str, files: dict[str, str], old_base: str, new_base: str):
-        if left[0] <= 0:
-            return ("deferred", {}, [], "low")
-        left[0] -= 1
+        if cfg.bump_max_calls:
+            if left[0] <= 0:
+                return ("deferred", {}, [], "low")
+            left[0] -= 1
         task = Task("T3", prompt_version=cfg.prompt_version, id=f"bump-{family}-{target}-{name}", files=files,
                     allowed_write=list(files), meta={"upstream_patch": patch_text},
                     fields={"FAMILY": family, "TARGET": target, "OLD_BASE": old_base, "NEW_BASE": new_base, "PATCH_NAME": name,
@@ -499,7 +500,10 @@ def summary(res: TrackResult, cfg, state: Path) -> None:
     ailog.table([("step", {}), ("calls", {"justify": "right"}), ("tokens out", {"justify": "right"}), ("time", {"justify": "right"}),
                  ("result", {})], rows, rounded=True)
     budget = Budget(cfg, state / "usage" / f"{dt.date.today():%Y-%m}.jsonl")
-    log.console.print(f"AI calls in the last {cfg.window_hours} hours [bold]{budget.in_window()}[/] of {cfg.max_calls_per_window}")
+    from .ai import quota
+    q = quota.fetch(cfg, fresh=True)
+    log.console.print(f"AI calls in the last {cfg.window_hours} hours [bold]{budget.in_window()}[/]"
+                      + (f" of {cfg.max_calls_per_window}" if cfg.max_calls_per_window else "") + (f" · {q.describe()}" if q else ""))
     plain = [[re.sub(r"\[/?[^\]]*\]", "", cell) for cell in row] for row in rows]
     ailog.step_summary("### " + f"{res.family}/{res.target} against {res.branch}\n\n| step | calls | tokens out | time | result |\n"
                        "|:--|--:|--:|--:|:--|\n" + "\n".join("| " + " | ".join(r) + " |" for r in plain) + "\n")
@@ -906,8 +910,15 @@ def _assess_candidates(run: Run) -> None:
     with log.group("Board profile sent to the AI"):
         log.console.print(prof, markup=False, highlight=False)
     to_assess = res.by("assess")
+
+    def tools():
+        from .ai.agent import Toolbox, web_tools
+        return Toolbox(work, f"{run.vbase}..{run.vtip}" if run.vbase else "", web_tools(cfg), cfg.web_calls_per_run,
+                       series=run.series, armbian_dir=f"patch/kernel/{lock['KERNELPATCHDIR']}")
+
     try:
-        answers = assess(to_assess, family, lock["KERNELBRANCH"], prof, cfg, REPO_ROOT / ".cache" / "ai")
+        answers = assess(to_assess, family, lock["KERNELBRANCH"], prof, cfg, REPO_ROOT / ".cache" / "ai",
+                         tools=tools if cfg.review_tools and cfg.api == "anthropic" else None, paths=source.get("paths", []))
     except Exception as e:  # the commits wait for the next run, the rest of the run goes on
         _problem(res, f"the AI assessment stopped: {log.redact(str(e))[:300]}")
         answers = {}
@@ -976,7 +987,7 @@ def _pick_build_review(run: Run) -> list:
                           f"flagged ones again at {cfg.review_escalate}")
             try:
                 reviews, _ = review(applied, work, family, lock["KERNELBRANCH"], prof, built, cfg, REPO_ROOT / ".cache" / "ai",
-                                       vendor_range=f"{vbase}..{vtip}")
+                                    vendor_range=f"{vbase}..{vtip}", series=series)
             except Exception as e:  # the patches stay proposed without a review, the PR says so
                 _problem(res, f"the AI review stopped: {log.redact(str(e))[:300]}")
                 reviews = {}
@@ -1048,14 +1059,18 @@ def _review_bump_patches(run: Run, b: dict, cfg) -> None:
                       reason=BUMP_REASON.format(how=how[f], new=new), patch_file=f)
         extra[sha] = RELEASE.format(old=b["base"].partition(":")[2] or b["base"], new=new) + changes if changes else ""
         applied.append((c, sha))
-    if len(applied) > cfg.bump_review_max:
+    if cfg.bump_review_max and len(applied) > cfg.bump_review_max:
         run.res.notes.append(f"bump review: {len(applied) - cfg.bump_review_max} patches over the limit of "
                              f"{cfg.bump_review_max} not reviewed")
         applied = applied[:cfg.bump_review_max]
     if not applied:
         return
     ailog.section("AI review of the bump", f"{cfg.model_for('review')} · {len(applied)} of our patches on {new}")
-    items, _ = review(applied, work, run.family, new, run.prof, {}, cfg, REPO_ROOT / ".cache" / "ai", extra=extra)
+    old = b["base"].partition(":")[2] or b["base"]
+    span = (f"- {b['span'][0][:12]}..{b['span'][1][:12]}: the release we move to, {old} to {new}. `git log` and "
+            "`git diff` on this range show what it changed, and HEAD has our series on the new base.")
+    items, _ = review(applied, work, run.family, new, run.prof, {}, cfg, REPO_ROOT / ".cache" / "ai", extra=extra,
+                      series=b["tip"], notes=span, release=f"{old}..{new}")
     name = {c.sha: c.patch_file for c, _ in applied}  # the schema wants a commit sha, the PR names the file
     b["review"] = {name[s]: {k: i[k] for k in ("verdict", "notes", "test") if k in i} for s, i in items.items() if s in name}
     if len(b["review"]) < len(applied):

@@ -86,9 +86,13 @@ class Budget:
         """extra: calls already made by a multi-turn task that are not recorded yet."""
         if self.cfg.run_hours and dt.datetime.now(dt.timezone.utc) - _STARTED > dt.timedelta(hours=self.cfg.run_hours):
             return f"run time of {self.cfg.run_hours} hours used, the rest waits so the AI window does not reach the day"
-        if self.run_calls + extra >= self.cfg.run_cap:
+        from . import quota
+        stop = quota.stop_reason(self.cfg)
+        if stop:
+            return stop
+        if self.cfg.run_cap and self.run_calls + extra >= self.cfg.run_cap:
             return f"run budget of {self.cfg.run_cap} calls used"
-        if self.in_window() + extra >= self.cfg.max_calls_per_window:
+        if self.cfg.max_calls_per_window and self.in_window() + extra >= self.cfg.max_calls_per_window:
             return f"budget of {self.cfg.max_calls_per_window} calls in {self.cfg.window_hours} hours used"
         return None
 
@@ -228,7 +232,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
     budget = Budget(cfg, usage_log(state_dir))
     contexts = [cfg.context_lines] + ([cfg.context_lines_retry] if task.type in RESOLVE and task.files else [])
     out, data, parse_retry = Outcome("needs_human"), None, True
-    max_turns = task.meta.get("max_turns") or cfg.max_tool_turns
+    max_turns = task.meta.get("max_turns", cfg.max_tool_turns)
     cap = task.meta.get("max_calls")
     spent = [0]  # calls of this task, recorded
 
@@ -257,7 +261,7 @@ def run(task: Task, cfg: AIConfig, state_dir: Path, call=providers.complete, too
         try:
             if tools is not None:
                 from . import agent
-                reply = agent.complete(cfg, prompt.system, prompt.user, tools=tools, max_turns=0 if history else max_turns,
+                reply = agent.complete(cfg, prompt.system, prompt.user, tools=tools, max_turns=-1 if history else max_turns,
                                        allow=allow, max_tokens=limit, model=model, thinking=thinking, effort=effort,
                                        nonce=prompt.nonce, meter=meter, history=history,
                                        max_tools_per_turn=task.meta.get("max_tools_per_turn", 0))

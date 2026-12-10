@@ -1,4 +1,4 @@
-"""Multi-turn calls with read-only tools on our kernel tree, so the model checks code instead of guessing it.
+"""Multi-turn calls with a read-only shell and GitHub lookups, so the model checks code instead of guessing it.
 
 Anthropic Messages API only. Every turn is one provider call and counts against the budget.
 Tool output is file content from vendor trees: it goes back wrapped in the prompt's nonce data blocks, never as instructions.
@@ -10,7 +10,6 @@ import json
 import os
 import re
 import secrets
-import subprocess
 import threading
 import time
 import urllib.error
@@ -20,50 +19,27 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import log
-from . import mcp
+from ..layout import REPO_ROOT
+from . import mcp, quota, sandbox
 from .config import AIConfig
 from .providers import Deferred, ProviderError, Reply, _usage, anthropic_body, anthropic_send, check
 
-MAX_TOOL_LINES = 120
-MAX_GREP_HITS = 30
 MAX_HISTORY_CHARS = 2500
-MAX_VENDOR_HITS = 20
 MAX_MAINLINE_HITS = 8
+MAX_MAINLINE_LINES = 400
 GITHUB_DOWN = "GitHub lookup unavailable (rate limited), do not retry it in this call"
+ELIDED = "[output removed to keep the conversation inside the context window, run the command again if you need it]"
 TOOLS = [
-    {"name": "grep", "description": "Search our kernel tree (the whole batch applied) with a POSIX extended regex. "
-                                    "Returns file:line:text, at most 30 hits.",
-     "input_schema": {"type": "object", "properties": {
-         "pattern": {"type": "string", "description": "extended regex, for example 'dw_pcie_suspend_noirq\\('"},
-         "path": {"type": "string", "description": "file or directory to search in, for example drivers/pci/controller/dwc"}},
-         "required": ["pattern"]}},
-    {"name": "read", "description": "Read lines of a file in our kernel tree, at most 120 lines per call.",
-     "input_schema": {"type": "object", "properties": {
-         "path": {"type": "string"}, "start": {"type": "integer", "description": "first line, from 1"},
-         "lines": {"type": "integer", "description": "how many lines, at most 120"}}, "required": ["path"]}},
-    {"name": "definition", "description": "Body of a C function, macro or struct in our kernel tree, found by name.",
-     "input_schema": {"type": "object", "properties": {
-         "name": {"type": "string"}, "path": {"type": "string", "description": "optional directory to narrow the search"}},
-         "required": ["name"]}},
-    {"name": "our_patch", "description": "Which of our patch files added the given lines of a file in our tree. "
-                                         "Answers with the patch file name for each line range.",
-     "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"},
-                                                       "lines": {"type": "integer", "description": "how many lines, at most 80"}},
-                      "required": ["path", "start"]}},
-    {"name": "armbian_history", "description": "Commits and pull requests in armbian/build that added or changed one of "
-                                               "our patch files, with their messages and PR descriptions: why the patch exists.",
-     "input_schema": {"type": "object", "properties": {"patch": {"type": "string", "description": "patch file name"}},
-                      "required": ["patch"]}},
-    {"name": "vendor_commits", "description": "Search the messages of the vendor branch commits we track (taken or not), "
-                                              "for example a follow-up with 'Fixes: <sha>' or a companion patch.",
-     "input_schema": {"type": "object", "properties": {"pattern": {"type": "string", "description": "extended regex on the message"}},
-                      "required": ["pattern"]}},
-    {"name": "mainline_commits", "description": "Search mainline Linux (torvalds/linux) commits by text, for example a function "
-                                                "name, a subject or 'Fixes: <sha12>'. Returns up to 8 commits, newest first.",
+    {"name": "mainline_commits", "description": "Search mainline Linux (torvalds/linux) on GitHub by text, for example a "
+                                                "function name, a subject or 'Fixes: <sha12>'. Up to 8 commits, newest first.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
-    {"name": "mainline_commit", "description": "Message and changed lines of one mainline commit by sha.",
+    {"name": "mainline_commit", "description": "Message and changed lines of one mainline commit by sha, from GitHub.",
      "input_schema": {"type": "object", "properties": {"sha": {"type": "string"}}, "required": ["sha"]}},
 ]
+ARMBIAN_TOOL = {"name": "armbian_history", "description": "Commits and pull requests in armbian/build that added or changed "
+                                                          "one of our patch files, with their descriptions: why the patch exists.",
+                "input_schema": {"type": "object", "properties": {"patch": {"type": "string", "description": "patch file name"}},
+                                 "required": ["patch"]}}
 
 
 class GitHubUnavailable(Exception):
@@ -112,6 +88,7 @@ def web_tools(cfg: AIConfig) -> dict[str, tuple[mcp.Server, dict]]:
         if _WEB_STATE["ready"] or not cfg.web_tools or not cfg.api_key:
             return _WEB
         _WEB_STATE["ready"] = True
+        _WEB_STATE["cfg"] = cfg
         for ours, (url, remote) in {"web_search": (cfg.mcp_web_search, "webSearchPrime"),
                                     "web_read": (cfg.mcp_web_reader, "webReader")}.items():
             if not url:
@@ -128,36 +105,61 @@ def web_tools(cfg: AIConfig) -> dict[str, tuple[mcp.Server, dict]]:
 
 
 class Toolbox:
-    """Read-only access to one git work tree, plus the web tools when the config turns them on."""
+    """The shell, GitHub lookups and the web tools one task may use."""
 
     def __init__(self, work: Path, vendor_range: str = "", web: dict | None = None, web_limit: int = 0,
-                 series: str = "", armbian_dir: str = ""):
+                 series: str = "", armbian_dir: str = "", repo: Path | None = None, notes: str = ""):
         self.work = work.resolve()
-        self.series = series            # commit with our whole series, one commit per patch below it
+        self.series = series            # commit with our whole series, one commit per patch
         self.armbian_dir = armbian_dir  # patch folder in armbian/build, for example patch/kernel/archive/sm8750-7.3
         self.vendor_range = vendor_range  # base..tip of the vendor branch, empty when unknown
+        self.repo = (repo or REPO_ROOT).resolve()
+        self.notes = notes              # extra refs for the sh tool description
         self.web = web or {}
-        self.web_limit = web_limit       # web calls allowed for the whole run, shared by every toolbox
+        self.web_limit = web_limit       # web calls per run, 0 for no limit
+        self.cfg_quota = _WEB_STATE.get("cfg")
         self.log: list[str] = []
 
+    def layout(self) -> str:
+        """Where things are, for the sh tool description."""
+        rows = [f"- working directory: our kernel tree, {self.work}. HEAD is the tree under review, with our patches applied."]
+        if self.series:
+            rows.append(f"- {self.series}: our whole series, one commit per patch file, subject 'patch: <file>'. "
+                        f"`git blame {self.series[:12]} -- <file>` tells which of our patches added a line.")
+        if self.vendor_range:
+            rows.append(f"- {self.vendor_range}: the vendor branch we track. `git log {self.vendor_range}` lists every "
+                        "commit on it, taken or not, `git show <sha>` opens one.")
+        rows.append(f"- {self.repo}: our patch repository. families/<family>/family.yaml, "
+                    "families/<family>/targets/<target>/archive/*.patch (the series), kernel.config, dt/ and overlay/, "
+                    "decisions/<family>/<target>.yaml (commits a maintainer skipped or took, with the reason).")
+        if self.notes:
+            rows.append(self.notes)
+        return "\n".join(rows)
+
     def specs(self) -> list[dict]:
+        sh = {"name": "sh", "description": "Run one read-only bash command and get its output. Use it like a maintainer "
+              "at a terminal: git log, show, grep, blame, diff and describe, grep, rg, sed -n, awk, find, and any other "
+              "program on the runner. Commands start in the working directory below. Nothing can be written and there is no network. Output over "
+              f"{sandbox.MAX_OUTPUT} characters is cut, so narrow searches with paths and patterns.\n" + self.layout(),
+              "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
         extra = []
         for ours, (_, spec) in self.web.items():
             hint = (" Pages on kernel.org (lore, git.kernel.org) cannot be read, use mainline_commits instead."
-                    if ours == "web_read" else " Use it for what our tree and mainline cannot answer, such as a mailing list "
-                    "discussion, a newer revision of a series, a datasheet or another distribution's patch.")
+                    if ours == "web_read" else " For what the trees cannot answer: a mailing list thread, a newer revision "
+                    "of a series, a datasheet, another distribution's patch.")
             extra.append({"name": ours, "description": (spec.get("description") or ours)[:400] + hint,
                           "input_schema": spec.get("inputSchema") or {"type": "object", "properties": {}}})
-        missing = {"our_patch": not self.series, "armbian_history": not self.armbian_dir, "vendor_commits": not self.vendor_range}
-        return [t for t in TOOLS if not missing.get(t["name"])] + extra
+        return [*([sh] if sandbox.available() else []), *TOOLS, *([ARMBIAN_TOOL] if self.armbian_dir else []), *extra]
 
     def _web_call(self, ours: str, args: dict) -> str:
         server, spec = self.web[ours]
         text = json.dumps(args).lower()
         if ours == "web_read" and any(h in text for h in BLOCKED_HOSTS):
             return "kernel.org pages are not read by this tool, use mainline_commits or mainline_commit"
+        if self.cfg_quota is not None and quota.web_exhausted(self.cfg_quota):
+            return "no web calls left this month on the provider plan"
         with _WEB_LOCK:
-            if _WEB_STATE["used"] >= self.web_limit or _WEB_STATE["tried"] >= 2 * self.web_limit:
+            if self.web_limit and (_WEB_STATE["used"] >= self.web_limit or _WEB_STATE["tried"] >= 2 * self.web_limit):
                 return "no web calls left in this run"
             _WEB_STATE["tried"] += 1
         try:
@@ -167,16 +169,7 @@ class Toolbox:
         if not out.startswith("tool error: "):
             with _WEB_LOCK:
                 _WEB_STATE["used"] += 1
-        return out[:6000] + ("\n... cut" if len(out) > 6000 else "")
-
-    def _path(self, rel: str) -> Path | None:
-        rel = (rel or "").strip().lstrip("/")
-        if not rel:
-            return self.work
-        p = (self.work / rel).resolve()
-        if p != self.work and self.work not in p.parents or ".git" in p.relative_to(self.work).parts:
-            return None
-        return p if p.exists() else None
+        return sandbox.clip(out)
 
     def run(self, name: str, args: dict) -> str:
         """Run one tool. Never raises: any failure is returned to the model as text."""
@@ -184,90 +177,19 @@ class Toolbox:
             args = {}
         if name in self.web:
             out = self._web_call(name, args)
-            self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:120])
-            return out
-        try:
-            out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("pattern", "path", "start", "lines", "name", "query", "sha", "patch")})
-        except (TypeError, AttributeError):
-            out = f"unknown tool or bad arguments: {name} {args}"
-        except GitHubUnavailable:
-            out = GITHUB_DOWN
-        except Exception as e:
-            out = f"error: {type(e).__name__}: {str(e)[:200]}"
-        self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:120])
+        elif name == "sh":
+            out = sandbox.run(str(args.get("command", "")), self.work)
+        else:
+            try:
+                out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("query", "sha", "patch")})
+            except (TypeError, AttributeError):
+                out = f"unknown tool or bad arguments: {name} {args}"
+            except GitHubUnavailable:
+                out = GITHUB_DOWN
+            except Exception as e:
+                out = f"error: {type(e).__name__}: {str(e)[:200]}"
+        self.log.append(f"{name} {' '.join(str(v) for v in args.values())}"[:200])
         return out
-
-    def _grep(self, pattern: str, path: str = "") -> str:
-        where = self._path(path)
-        if where is None:
-            return f"no such path in our tree: {path}"
-        r = subprocess.run(["git", "grep", "-n", "-I", "-E", "-e", pattern, "--", str(where.relative_to(self.work)) if where != self.work else "."],
-                           cwd=self.work, capture_output=True, text=True, timeout=60)
-        hits = r.stdout.splitlines()
-        if r.returncode > 1:
-            return f"grep failed: {r.stderr.strip()[:200]}"
-        if not hits:
-            return "no match"
-        more = f"\n... {len(hits) - MAX_GREP_HITS} more hits, narrow the path or the pattern" if len(hits) > MAX_GREP_HITS else ""
-        return "\n".join(h[:240] for h in hits[:MAX_GREP_HITS]) + more
-
-    def _read(self, path: str, start: int = 1, lines: int = MAX_TOOL_LINES) -> str:
-        p = self._path(path)
-        if p is None or not p.is_file():
-            return f"no such file in our tree: {path}"
-        text = p.read_text(errors="replace").splitlines()
-        start = max(1, int(start))
-        chunk = text[start - 1:start - 1 + min(int(lines), MAX_TOOL_LINES)]
-        return "\n".join(f"{start + i}: {l}" for i, l in enumerate(chunk)) + (f"\n(file has {len(text)} lines)" if chunk else "(past the end)")
-
-    def _definition(self, name: str, path: str = "") -> str:
-        if not re.fullmatch(r"\w+", name or ""):
-            return "name must be a C identifier"
-        where = self._path(path) or self.work
-        rel = str(where.relative_to(self.work)) if where != self.work else "."
-        pat = rf"^([A-Za-z].*[ *]{name}\(|#define {name}\b|struct {name} \{{)"
-        r = subprocess.run(["git", "grep", "-n", "-E", pat, "--", rel], cwd=self.work, capture_output=True, text=True, timeout=60)
-        hits = [h for h in r.stdout.splitlines() if not h.rstrip().endswith((";", ","))]
-        if not hits:
-            return f"no definition of {name} found under {rel}"
-        out = []
-        for hit in sorted(hits, key=lambda h: not h.split(":")[0].endswith(".c"))[:3]:
-            file, num = hit.split(":")[:2]
-            body = (self.work / file).read_text(errors="replace").splitlines()[int(num) - 1:]
-            end = next((i for i, l in enumerate(body[:MAX_TOOL_LINES]) if l.startswith(("}", "};")) or
-                        (l.startswith("#define") and not l.rstrip().endswith("\\"))), min(len(body), 40) - 1)
-            out.append(f"// {file}:{num}\n" + "\n".join(body[:end + 1]))
-        return "\n\n".join(out) + (f"\n\n({len(hits)} definitions, showing 3)" if len(hits) > 3 else "")
-
-
-    def _our_patch(self, path: str, start: int, lines: int = 20) -> str:
-        if not self.series:
-            return "our series is not available in this call"
-        p = self._path(path)
-        if p is None:
-            return f"no such file in our tree: {path}"
-        start, end = max(1, int(start)), max(1, int(start)) + min(int(lines), 80) - 1
-        r = subprocess.run(["git", "blame", "--porcelain", "-L", f"{start},{end}", self.series, "--",
-                            str(p.relative_to(self.work))], cwd=self.work, capture_output=True, text=True, timeout=60)
-        if r.returncode != 0:
-            return f"blame failed: {r.stderr.strip()[:200]}"
-        subjects, rows, line = {}, [], start
-        for l in r.stdout.splitlines():
-            parts = l.split()
-            if len(parts) >= 3 and re.fullmatch(r"[0-9a-f]{40}", parts[0]):
-                current = parts[0]
-            elif l.startswith("summary "):
-                subjects[current] = l[8:]
-            elif l.startswith("\t"):
-                s = subjects.get(current, "")
-                rows.append((line, s.removeprefix("patch: ") if s.startswith("patch: ") else "upstream kernel (not one of our patches)"))
-                line += 1
-        out, prev = [], None
-        for n, who in rows:
-            if who != prev:
-                out.append(f"from line {n}: {who}")
-                prev = who
-        return "\n".join(out) or "no lines"
 
     def _armbian_history(self, patch: str) -> str:
         if not self.armbian_dir or not re.fullmatch(r"[\w.+-]+", patch or ""):
@@ -299,15 +221,6 @@ class Toolbox:
         text = "\n\n".join(out)
         return text[:MAX_HISTORY_CHARS] + ("\n... cut" if len(text) > MAX_HISTORY_CHARS else "")
 
-    def _vendor_commits(self, pattern: str) -> str:
-        if not self.vendor_range:
-            return "vendor branch not available in this run"
-        r = subprocess.run(["git", "log", "--format=%h %s", "-E", "-i", f"--grep={pattern}", self.vendor_range],
-                           cwd=self.work, capture_output=True, text=True, timeout=60)
-        hits = r.stdout.splitlines()
-        more = f"\n... {len(hits) - MAX_VENDOR_HITS} more, narrow the pattern" if len(hits) > MAX_VENDOR_HITS else ""
-        return "\n".join(h[:160] for h in hits[:MAX_VENDOR_HITS]) + more if hits else "no match"
-
     def _mainline_commits(self, query: str) -> str:
         data = _github("search/commits", {"q": f"repo:torvalds/linux {query}", "per_page": MAX_MAINLINE_HITS,
                                          "sort": "committer-date"})
@@ -325,35 +238,86 @@ class Toolbox:
         for f in c.get("files", []):
             lines.append(f"--- {f['filename']}")
             lines += [l for l in (f.get("patch") or "").splitlines() if l.startswith(("@@", "+", "-"))]
-        extra = len(lines) - MAX_TOOL_LINES
-        return "\n".join(lines[:MAX_TOOL_LINES]) + (f"\n... {extra} more lines" if extra > 0 else "")
+        extra = len(lines) - MAX_MAINLINE_LINES
+        return "\n".join(lines[:MAX_MAINLINE_LINES]) + (f"\n... {extra} more lines" if extra > 0 else "")
 
 
 _TOOL_CHOICE = {"ok": True}  # cleared when the endpoint refuses tool_choice none
 
 
+COMPACT_ASK = ("Pause the investigation. Earlier turns are about to be removed to free the context window. Write notes "
+               "for yourself to continue from: what you are deciding, each command that mattered with the output lines "
+               "that matter, what each one showed, and what is still open. Plain text, no JSON, no tool calls.")
+RESUME = ("Your earlier turns were replaced by your own notes, in the data block above. Continue from them: run more "
+          "commands if something is still open, then answer.")
+
+
+def _elide(messages: list[dict], limit: int) -> None:
+    """Blank the oldest lookup output past limit characters, keeping the last two rounds."""
+    size = len(json.dumps(messages))
+    rounds = [m for m in messages if m["role"] == "user" and isinstance(m["content"], list)]
+    for m in rounds[:-2]:
+        if size <= limit:
+            return
+        for block in m["content"]:
+            if block.get("type") == "tool_result" and block.get("content") != ELIDED:
+                size -= len(json.dumps(block.get("content", ""))) - len(ELIDED)
+                block["content"] = ELIDED
+
+
+def compact(cfg: AIConfig, model: str, system: str, messages: list[dict], specs: list[dict], nonce: str, *,
+            thinking: str | None, effort: str | None, meter: dict, usage: dict) -> list[dict]:
+    """The model's notes on its investigation replace the turns, as a data block. Falls back to _elide."""
+    last = messages[-1]
+    ask = {"role": "user", "content": [*last["content"], {"type": "text", "text": COMPACT_ASK}]} \
+        if last["role"] == "user" and isinstance(last["content"], list) else None
+    body = anthropic_body(cfg, model, system, messages[:-1] + [ask] if ask else messages + [{"role": "user", "content": COMPACT_ASK}],
+                          32000, thinking=thinking, effort=effort, tools=specs)
+    if _TOOL_CHOICE["ok"]:
+        body["tool_choice"] = {"type": "none"}
+    try:
+        data = anthropic_send(cfg, body)
+    except Deferred:
+        raise
+    except ProviderError:
+        _elide(messages, cfg.context_tokens * 2)
+        return messages
+    meter["calls"] = meter.get("calls", 0) + 1
+    for k, v in _usage("anthropic", data.get("usage") or {}).items():
+        usage[k] = usage.get(k, 0) + v
+    notes = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
+    if not notes:
+        _elide(messages, cfg.context_tokens * 2)
+        return messages
+    return [messages[0], {"role": "assistant", "content": [{"type": "text", "text": "I investigated part of this already."}]},
+            {"role": "user", "content": data_block(nonce, "notes", notes) + "\n\n" + RESUME}]
+
+
 def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_turns: int, allow: Callable[[int], str | None],
              max_tokens: int = 16000, model: str | None = None, thinking: str | None = None, effort: str | None = None,
              nonce: str = "", meter: dict | None = None, history: list | None = None, max_tools_per_turn: int = 0) -> Reply:
-    """Loop until the model answers without asking for a tool. The last turn sends tool_choice none to get the answer.
-
-    allow(n) is asked before every call with the n calls this loop already made. meter, when given, is updated after
-    every call with "calls" and "usage", so the caller can record turns even when the loop raises. history replaces
-    the prompt with a whole conversation, for one more turn after a reply that did not parse."""
+    """Loop until the model answers, cfg.task_minutes pass or allow(n) stops it. max_turns 0: no limit, -1: answer now.
+    meter gets calls and usage after every call, history replaces the prompt for a retry after a bad reply."""
     if cfg.api != "anthropic":
         raise ProviderError("tools need the anthropic api")
     model = check(cfg, model)
     nonce = nonce or secrets.token_hex(6)
     meter = meter if meter is not None else {}
     start = time.monotonic()
+    deadline = start + cfg.task_minutes * 60 if cfg.task_minutes else None
     messages: list[dict] = list(history) if history else [{"role": "user", "content": prompt}]
     usage = meter.setdefault("usage", {"input": 0, "output": 0, "cached": 0})
     reasoning, turns, data = [], 0, {}
+    final, last_input, compactions = max_turns < 0, 0, 0
     while True:
         stop = allow(turns)
         if stop:
             raise Deferred(stop)
-        final = turns >= max_turns
+        if last_input and cfg.context_tokens and last_input >= cfg.context_tokens * cfg.compact_at:
+            messages = compact(cfg, model, system, messages, tools.specs(), nonce, thinking=thinking, effort=effort,
+                               meter=meter, usage=usage)
+            tools.log.append("(the conversation was compacted into notes)")
+            last_input, compactions = 0, compactions + 1
         body = anthropic_body(cfg, model, system, messages, max_tokens, thinking=thinking, effort=effort, tools=tools.specs())
         if final and _TOOL_CHOICE["ok"]:
             body["tool_choice"] = {"type": "none"}
@@ -367,7 +331,9 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
             data = anthropic_send(cfg, body)
         turns += 1
         meter["calls"] = meter.get("calls", 0) + 1
-        for k, v in _usage("anthropic", data.get("usage") or {}).items():
+        step = _usage("anthropic", data.get("usage") or {})
+        last_input = step.get("input", 0) + step.get("output", 0)
+        for k, v in step.items():
             usage[k] = usage.get(k, 0) + v
         content = data.get("content") or []
         reasoning += [b.get("thinking", "") for b in content if b.get("type") == "thinking"]
@@ -382,12 +348,13 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
             else:
                 out = tools.run(b.get("name", ""), b.get("input") or {})
             results.append({"type": "tool_result", "tool_use_id": b["id"], "content": data_block(nonce, b.get("name", ""), out)})
-        if turns >= max_turns:
-            results.append({"type": "text", "text": "No more tool calls are available. Reply now with the JSON object only."})
+        final = bool(max_turns > 0 and turns >= max_turns) or bool(deadline and time.monotonic() > deadline)
+        if final:
+            results.append({"type": "text", "text": "Time for lookups is over. Reply now with the JSON object only."})
         messages.append({"role": "user", "content": results})
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     convo = messages + [{"role": "assistant", "content": [{"type": "text", "text": text or "(no answer)"}]}]
     return Reply(text=text, model=data.get("model", model), usage=dict(usage), duration_s=round(time.monotonic() - start, 1),
-                 truncated=data.get("stop_reason") == "max_tokens", reasoning="\n".join(reasoning), calls=turns,
+                 truncated=data.get("stop_reason") == "max_tokens", reasoning="\n".join(reasoning), calls=turns + compactions,
                  stop=data.get("stop_reason") or "",
                  tool_log=list(tools.log), messages=convo)
