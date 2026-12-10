@@ -1,0 +1,32 @@
+# Commits the qcs6490 assessment has to decide right. at: the repository commit whose archive they run on,
+# before the commits were taken by hand. Run with ./qlp ai-eval --family qcs6490, it asks the AI for each one.
+target: edge
+at: e563a8ab924d18277ef9f8276dcc2b25c53f1ae2
+cases:
+  - sha: c145e93543592a3241efdaa35a295d4a83aa344b
+    expect: take
+    why: Iris passes PAS ID 0 to qcom_pas_set_remote_state() on resume in our tree
+  - sha: 719353881a6979ffa52fab61381b0bf9d7d2e7e5
+    expect: take
+    why: the Gen2 LTR count check is inverted in iris_ctrls.c, code we build
+  - sha: 2336772822ad31e17fc91a5e614ee4a663235cd6
+    expect: take
+    why: SC7280 Gen2 SIDs for boards without TZ, the Q6A boots without it
+  - sha: d53b1b4b1a296ad2c78e28e8523aaebfc9e1b04e
+    expect: take
+    why: Iris firmware loading without TZ PAS, needed on the Q6A
+  - sha: ae32c7d5c4eb47ceb8ac2e6d4b6ad9c17f84850a
+    expect: take
+    why: 10-bit encoder buffer sizes, the 10-bit encode we carry needs them
+  - sha: 69e9bad49eae084c5f05016b93ac44032bf3e0e8
+    expect: take
+    why: S_PARM resets the encoder frame rate in our tree
+  - sha: bf99f4211dd5d3b66d61f53cc8f0ddaed03fdf9a
+    expect: take
+    why: KVM overlay of our board, the filter used to call it another board's device tree
+  - sha: 2fc529d8b1cd2757e32eb793e489486b9056a731
+    expect: skip
+    why: Arch Linux PKGBUILD, no kernel code
+  - sha: d54336901fd000e237246524074294dba79bf0f7
+    expect: skip
+    why: DP MST stream_id plumbing, our DP output is single stream

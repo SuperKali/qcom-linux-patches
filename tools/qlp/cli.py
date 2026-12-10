@@ -183,6 +183,12 @@ def cmd_labels(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ai_eval(a: argparse.Namespace) -> int:
+    from .aieval import main
+
+    return main(a.family, a.here, a.only or [])
+
+
 def cmd_ai_probe(a: argparse.Namespace) -> int:
     from .ai.config import load_config
     from .aiprobe import run
@@ -523,6 +529,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--log-url", help="link to the full log for the pull request")
     sp.set_defaults(fn=cmd_access_report)
     sub.add_parser("ai", help="Show the AI settings and the size of each static prompt.").set_defaults(fn=cmd_ai)
+    sp = sub.add_parser("ai-eval", help="Run the known cases in evals/<family>.yaml through the filters and the AI.")
+    sp.add_argument("--family", required=True, metavar="NAME")
+    sp.add_argument("--only", action="append", metavar="SHA", help="run only this case, repeatable")
+    sp.add_argument("--here", action="store_true", help=argparse.SUPPRESS)
+    sp.set_defaults(fn=cmd_ai_eval)
     sp = sub.add_parser("ai-probe", help="Send one fixed assessment batch with several reasoning settings and compare the cost.")
     sp.add_argument("--tools", action="store_true", help="check a multi-turn call with the review tools instead")
     sp.add_argument("--mcp", action="store_true", help="check the web search and web reader MCP servers instead")
