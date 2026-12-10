@@ -4,3 +4,11 @@ ignore:
   reason: 'closed without merging in #8'
   sha: 9ff6e213635b
   subject: 'arm64: defconfig: enable configs for already-applied board features'
+- target: edge
+  reason: 'rename only, built on the M.2 pwrseq series (6088b4b52576) we do not carry, UNO Q has no M.2 slot'
+  sha: bca2cab84aa7
+  subject: "Bluetooth: hci_qca: Rename 'power_ctrl_enabled' to 'bt_en_available'"
+- target: edge
+  reason: 'only runs when BT power comes from a pwrseq, the UNO Q WCN3988 node has enable-gpios so hci_qca drives it directly, needs pwrseq_is_controllable (890d5b68775d) we skip'
+  sha: a6cbf23b988c
+  subject: "Bluetooth: hci_qca: Set 'bt_en_available' based on pwrseq power controllability"
