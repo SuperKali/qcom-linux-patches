@@ -77,7 +77,7 @@ def olddefconfig(work: Path, text: str | None = None) -> dict[str, str]:
     if text is not None:
         (work / ".config").write_text(text)
     cross = [f"{k}={v}" for k, v in _cross().items()] if available() else (["LLVM=1"] if shutil.which("clang") else [])
-    r = subprocess.run(make_cmd("-s", "ARCH=arm64", *cross, "olddefconfig"), cwd=work, env=clean_env(),
+    r = subprocess.run(make_cmd("-s", "ARCH=arm64", *cross, "olddefconfig"), cwd=work, stdin=subprocess.DEVNULL, env=clean_env(),
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"olddefconfig failed: {r.stderr.strip()[-300:]}")
@@ -109,7 +109,7 @@ def _make(work: Path, *targets: str, timeout: int = 1800) -> tuple[bool, str, fl
     env = _env(work)
     if "LLVM=1" in cc:
         env.pop("CROSS_COMPILE", None)
-    r = subprocess.run(make_cmd(f"-j{os.cpu_count() or 2}", *cc, *targets, env=env), cwd=work, env=env, capture_output=True,
+    r = subprocess.run(make_cmd(f"-j{os.cpu_count() or 2}", *cc, *targets, env=env), cwd=work, stdin=subprocess.DEVNULL, env=env, capture_output=True,
                        text=True, timeout=timeout)
     return r.returncode == 0, r.stdout + r.stderr, time.monotonic() - start
 

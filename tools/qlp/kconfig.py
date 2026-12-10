@@ -47,7 +47,7 @@ def _olddefconfig(work: Path, text: str) -> dict[str, str]:
 
 def _savedefconfig(work: Path, text: str) -> str:
     _olddefconfig(work, text)
-    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", "savedefconfig"), cwd=work, env=build.clean_env(),
+    r = subprocess.run(build.make_cmd("-s", "ARCH=arm64", "savedefconfig"), cwd=work, stdin=subprocess.DEVNULL, env=build.clean_env(),
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"savedefconfig failed: {r.stderr.strip()[-300:]}")
