@@ -17,7 +17,7 @@ from .config import AIConfig
 
 TTL_S = 60
 _LOCK = threading.Lock()
-_CACHE: dict = {"at": 0.0, "value": None}
+_CACHE: dict = {"at": None, "value": None}  # monotonic time counts from boot, a fresh runner is under TTL_S
 
 
 @dataclass
@@ -74,7 +74,7 @@ def fetch(cfg: AIConfig, fresh: bool = False) -> Quota | None:
     if not where or not cfg.api_key:
         return None
     with _LOCK:
-        if not fresh and time.monotonic() - _CACHE["at"] < TTL_S:
+        if not fresh and _CACHE["at"] is not None and time.monotonic() - _CACHE["at"] < TTL_S:
             return _CACHE["value"]
         req = urllib.request.Request(where, headers={"authorization": f"Bearer {cfg.api_key}", "accept": "application/json"})
         try:

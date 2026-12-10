@@ -1458,3 +1458,28 @@ def test_github_search_finds_commits_and_code_elsewhere(monkeypatch):
     assert box.run("github_search", {"query": "iris", "kind": "issues"}) == "kind must be commits or code"
     names = {s["name"] for s in box.specs()}
     assert {"github_search", "patchwork_search", "patchwork_patch"} <= names
+
+
+def test_quota_is_read_on_a_runner_booted_seconds_ago(monkeypatch):
+    from qlp.ai import quota
+
+    monkeypatch.setitem(quota._CACHE, "at", None)
+    monkeypatch.setitem(quota._CACHE, "value", None)
+    monkeypatch.setattr(quota.time, "monotonic", lambda: 12.0)
+    monkeypatch.setattr(quota, "url", lambda cfg: "https://api.z.ai/api/monitor/usage/quota/limit")
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    asked = []
+
+    class Resp:
+        def read(self):
+            return b'{"data": {"limits": [{"type": "TIME_LIMIT", "usage": 1000, "remaining": 600}]}}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(quota.urllib.request, "urlopen", lambda req, timeout: asked.append(1) or Resp())
+    cfg = AIConfig(model="m", base_url="https://api.z.ai/api/anthropic")
+    assert quota.fetch(cfg).web_left == 600 and quota.fetch(cfg).web_left == 600 and len(asked) == 1
