@@ -34,7 +34,10 @@ def remote(branch: str) -> str:
 
 
 def fetch_main(push_url: str) -> None:
-    git("fetch", "-q", push_url, f"+refs/heads/main:{MAIN}")
+    """main with its whole history. In a shallow checkout the older main commits look new on every bot branch, and
+    their authors would read as people working on it."""
+    shallow = _try("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    git("fetch", "-q", *(["--unshallow"] if shallow else []), push_url, f"+refs/heads/main:{MAIN}")
 
 
 def fetch(branch: str, push_url: str) -> bool:

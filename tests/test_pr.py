@@ -387,6 +387,7 @@ def test_an_old_pull_request_stays_open_when_its_replacement_was_refused(tmp_pat
     monkeypatch.setattr(pr, "target_dir", lambda f, t: tmp_path)
     monkeypatch.setattr(pr, "_file", lambda c, a: tmp_path / "0001-a.patch")
     monkeypatch.setattr(pr, "_git", lambda *a: "")
+    monkeypatch.setattr(branches, "fetch_main", lambda url: None)
     monkeypatch.setattr(pr, "_open", lambda f, t: {"bot/f-edge/series-old": {"number": 5, "body": ""}})
     monkeypatch.setattr(pr, "_one", lambda *a: (_ for _ in ()).throw(RuntimeError("gh pr create: Something went wrong")))
     monkeypatch.setattr(pr, "_bump", lambda *a: None)
@@ -396,3 +397,31 @@ def test_an_old_pull_request_stays_open_when_its_replacement_was_refused(tmp_pat
     pr._pull_requests(res, None, "url")
     assert res["pr_failed"] == ["bot/f-edge/series-new"]
     assert closed == []
+
+
+def test_a_shallow_checkout_does_not_mistake_main_history_for_people(tmp_path, monkeypatch):
+    origin, seed, work = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "work"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(seed))
+    human = ["-c", "user.name=SuperKali", "-c", "user.email=hello@superkali.me"]
+    bot = ["-c", "user.name=bot[bot]", "-c", "user.email=bot@users.noreply.github.com"]
+    for n in ("a", "b"):
+        (seed / n).write_text(n)
+        sp.run(["git", *human, "add", n], cwd=seed, check=True)
+        sp.run(["git", *human, "commit", "-qm", n], cwd=seed, check=True)
+    _git(seed, "push", "-q", "origin", "main")
+    _git(seed, "switch", "-q", "-c", "bot/x")
+    (seed / "p").write_text("patch")
+    sp.run(["git", *bot, "add", "p"], cwd=seed, check=True)
+    sp.run(["git", *bot, "commit", "-qm", "bot pick"], cwd=seed, check=True)
+    _git(seed, "push", "-q", "origin", "bot/x")
+    _git(seed, "switch", "-q", "main")
+    (seed / "c").write_text("c")
+    sp.run(["git", *human, "add", "c"], cwd=seed, check=True)
+    sp.run(["git", *human, "commit", "-qm", "c"], cwd=seed, check=True)
+    _git(seed, "push", "-q", "origin", "main")
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(work))  # what actions/checkout gives
+    monkeypatch.setattr(branches, "REPO_ROOT", work)
+    branches.fetch_main(f"file://{origin}")
+    assert branches.fetch("bot/x", f"file://{origin}")
+    assert branches.people("bot/x") == []

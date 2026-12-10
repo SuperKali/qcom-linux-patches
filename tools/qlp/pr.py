@@ -240,7 +240,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     files = {s: _file(c, archive) for s, c in picked.items()}
     extra = [REPO_ROOT / f for f in res.get("extra_files", [])]
     saved = _snapshot([*files.values(), *extra])
-    _git("fetch", "-q", push_url, "+refs/heads/main:refs/remotes/origin/main")
+    branches.fetch_main(push_url)
     open_now = _open(fam, tgt)
     urls: list[str] = []
     wanted = {prefix + g["id"] for g in groups}
