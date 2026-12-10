@@ -15,29 +15,35 @@ auth: bearer
 model: glm-5.4       # default for every task
 api_key_env: QLP_AI_API_KEY
 
-# Token and quota limits
-max_calls_per_run: 110   # each lookup turn of a review is a call, capped at the window share of each parallel job
-max_calls_per_window: 450     # calls in the last window_hours, across runs
-window_hours: 5               # the Z.ai Coding Plan quota resets every 5 hours
-run_hours: 4.5                # later calls wait for the next night, so the AI window closes before the day
-review_tools: true            # the review greps and reads our tree and searches the vendor branch and mainline
-max_tool_turns: 4             # calls one review may spend on lookups
-max_tools_per_turn: 3         # lookups one turn may run, for reviews and comparisons
+# Limits, 0 means none. The provider window is read from its API, what is left runs after the reset.
+max_calls_per_run: 0
+max_calls_per_window: 0       # the provider counts the window itself, see quota_stop_at
+window_hours: 5               # the Z.ai Coding Plan window
+quota_stop_at: 95             # stop at this share of the provider window, the rest waits for the reset
+run_hours: 4.5                # later calls wait for the next night, so the job ends inside its time limit
+review_tools: true            # read-only shell on the runner, mainline and armbian/build on GitHub, web search
+max_tool_turns: 0             # lookup turns one task may spend, 0: until it answers
+max_tools_per_turn: 0
+task_minutes: 30              # wall clock one task may investigate before it has to answer
+context_tokens: 1000000       # model context window
+compact_at: 0.8               # past this share of the window the model compacts its investigation into notes
+verify: true                  # a second, independent pass tries to disprove every skip near our code and every review note
 web_tools: true               # web search and web reader through the Z.ai MCP servers, kernel.org excluded
-web_calls_per_run: 5          # per family and run, MCP calls have their own monthly quota
+web_calls_per_run: 0          # the monthly MCP quota is read from the provider
 parallel: 1              # calls in flight per family, 4 in flight with the 4 families together, Z.ai answers 1302 above that
-max_prompt_kb: 200
-timeout_s: 900          # replies arrive in one piece, a 24000-token answer takes about 9 minutes
+max_prompt_kb: 400
+timeout_s: 900          # replies arrive in one piece, a long answer takes several minutes
 context_lines: 40
 context_lines_retry: 200
-max_output_tokens:  # includes the reasoning tokens
-  triage: 16000
-  review: 16000
-  resolve: 16000
-  summary: 6000
-  compare: 16000
-  triage_escalate: 16000   # per commit on the second assessment pass
-  review_escalate: 24000   # the second look at a flagged patch
+max_output_tokens:  # per reply, includes the reasoning tokens
+  triage: 32000
+  review: 32000
+  resolve: 32000
+  summary: 8000
+  compare: 32000
+  verify: 32000
+  triage_escalate: 32000   # per commit on the investigated assessment pass
+  review_escalate: 32000   # the second look at a flagged patch
 
 prompt_cache: true
 thinking: default     # GLM-5.4 and GLM-5.3-Flash refuse thinking disabled, keep the model default
@@ -47,16 +53,17 @@ effort:              # reasoning effort per task; GLM-5.4 takes low, high, max (
   resolve: max
   summary: low
   compare: high     # why our copy of a followed file differs, with lookups
+  verify: high      # the independent check of review notes
 effort_field: output_config   # the probe showed Z.ai /api/anthropic ignores reasoning_effort and budget_tokens
 triage_escalate: high         # maybe or low-confidence answers are asked again at this effort, one commit per call
 review_escalate: max          # verdicts in review_recheck are asked again at this effort, one patch per call
 review_recheck: [block]       # a concern names what to check in code the AI cannot see, more reasoning does not change it
 summaries: true      # T4 writes the title and description of each pull request, cached by content
-summary_max_calls: 40   # T4 calls per run, so descriptions never take the whole run budget
-bump_max_calls: 5       # conflict resolutions one bump may ask for
-bump_review_max: 20     # refreshed or rebased patches of one bump that get an AI review, cached by content
+summary_max_calls: 0
+bump_max_calls: 0       # conflict resolutions one bump may ask for
+bump_review_max: 0      # refreshed or rebased patches of one bump that get an AI review, cached by content
 triage_batch: 10        # commits per assessment call on the first pass
 retry_days: 7           # an answer that failed with the same inputs is asked again after this long
 memo_days: 60           # cached answers no run read for this long are pruned
-compare_max_calls: 20   # explanations of differing copies per run, they run after the picks
-compare_tool_turns: 4   # lookup turns per explanation
+compare_max_calls: 0    # explanations of differing copies per run, they run after the picks
+compare_tool_turns: 0

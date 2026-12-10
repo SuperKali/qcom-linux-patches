@@ -112,7 +112,7 @@ def describe(groups: list[Group], by_sha: dict, family: str, boards: str, work: 
     ailog.call_header()
     spent = 0
     for n, g in enumerate(groups, 1):
-        if spent >= cfg.summary_max_calls:
+        if cfg.summary_max_calls and spent >= cfg.summary_max_calls:
             log.info(f"{cfg.summary_max_calls} description calls used, the other pull requests keep the plain description")
             break
         picks = [by_sha[s] for s in g.shas]

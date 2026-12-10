@@ -27,6 +27,7 @@ TASKS = {
     "T6": ("t6", "triage"),    # relevance assessment of candidate commits
     "T7": ("t7", "review"),    # review of the backports in a pull request
     "T8": ("t8", "compare"),   # why our copy of a followed file differs from upstream
+    "T9": ("t9", "verify"),    # second look that keeps only the review notes it can prove
 }
 RESOLVE = {"T3"}
 
@@ -39,7 +40,7 @@ class Task:
     files: dict[str, str] = field(default_factory=dict)    # conflicted path -> content with zdiff3 markers
     allowed_write: list[str] = field(default_factory=list)
     meta: dict = field(default_factory=dict)               # data for checks, never sent (e.g. expected shas)
-    prompt_version: str = "v2"
+    prompt_version: str = "v3"
     context_lines: int = 20
 
     @property
@@ -73,7 +74,7 @@ def _read(name: str, version: str) -> str:
     return (PROMPTS / f"{name}.{version}.md").read_text()
 
 
-def prompt_hash(task_type: str, version: str = "v2") -> str:
+def prompt_hash(task_type: str, version: str = "v3") -> str:
     """Hash of everything static the model sees for a task: system prompt, task template and schema."""
     stem, schema_name = TASKS[task_type]
     h = hashlib.sha256()
@@ -132,7 +133,7 @@ def trim_patch(patch: str, keep_paths: list[str] | None) -> str:
     return "\n".join(out)
 
 
-def system_prompt(task_type: str, version: str = "v2") -> str:
+def system_prompt(task_type: str, version: str = "v3") -> str:
     """Static part: identical for every call of the same task type."""
     stem, schema_name = TASKS[task_type]
     static = _read(stem, version).split(SPLIT)[0].rstrip()

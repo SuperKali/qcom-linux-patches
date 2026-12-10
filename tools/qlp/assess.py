@@ -1,4 +1,4 @@
-"""AI assessment of candidate commits (task T6), batched, kept per commit in the memo (ai/memo.py)."""
+"""AI assessment (task T6): batched first pass, then an investigated pass for unclear commits and skips near our code."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 import subprocess
+from collections.abc import Callable
+from fnmatch import fnmatch
 from pathlib import Path
 
 from . import ailog, log
@@ -54,12 +56,12 @@ def _save(state: Path, cfg: AIConfig, sha: str, profile: str, item: dict) -> Non
 
 
 def _ask(n: str, key: str, batch: list, commits: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path,
-         effort: str | None = None):
+         effort: str | None = None, tools=None):
     """One batch. Returns the items, "split" when the reply was cut at the output limit, or None to stop the run."""
     task = Task("T6", prompt_version=cfg.prompt_version, id=f"assess-{family}-{batch[0].sha[:12]}-{len(batch)}",
                 meta={"shas": [c.sha for c in batch], "effort": effort, "max_tokens": cfg.max_output_tokens.get("triage_escalate", 16000) * len(batch) if effort else None},
                 fields={"FAMILY": family, "BASE": base, "PROFILE": profile, "COMMITS_JSON": json.dumps(commits, indent=1)})
-    res = harness.run(task, cfg, state)
+    res = harness.run(task, cfg, state, tools=tools)
     items = res.data["items"] if res.status == "ok" and res.data else []
     note = ""
     if items:
@@ -131,8 +133,8 @@ def _run_batches(todo: list, out: dict, family: str, base: str, profile: str, cf
 
 
 def _run_each(todo: list, out: dict, family: str, base: str, profile: str, cfg: AIConfig, state: Path, effort: str, tag: str,
-              key: str) -> None:
-    """One commit per call, cfg.parallel at once. A commit without an answer keeps its first verdict and is not asked again."""
+              key: str, tools: Callable | None = None) -> None:
+    """One commit per call with a fresh toolbox, unanswered commits keep their first verdict."""
     ailog.call_header()
 
     def job(j):
@@ -140,7 +142,7 @@ def _run_each(todo: list, out: dict, family: str, base: str, profile: str, cfg: 
         message, diff = excerpt(c.sha)
         item = {"sha": c.sha, "subject": c.subject, "author": c.author, "message": message,
                 "files": c.paths[:30], "evidence": c.reason, "diff": diff}
-        r = _ask(n, key, [c], [item], family, base, profile, cfg, state, effort)
+        r = _ask(n, key, [c], [item], family, base, profile, cfg, state, effort, tools() if tools else None)
         if r is None:
             return None
         return r[0] if isinstance(r, list) and r else "failed"
@@ -158,6 +160,18 @@ def _unclear(a: dict) -> bool:
     return a["decision"] == "maybe" or a["confidence"] == "low"
 
 
+def _follows(path: str, patterns: list[str]) -> bool:
+    return any(path.startswith(p) if p.endswith("/") else fnmatch(path, p) for p in patterns)
+
+
+def relevant(c, patterns: list[str], taken_files: set[str]) -> bool:
+    """Touches built code, our DT, a followed path, a patch we carry or a file of a commit we take."""
+    ev = getattr(c, "evidence", "") or c.reason or ""
+    parts = [p.strip() for p in ev.split(";")]
+    return (any(p.startswith(("built:", "builds ", "our DT:", "touches ", "fixes")) for p in parts) or
+            any(_follows(p, patterns) for p in c.paths) or bool(set(c.paths) & taken_files))
+
+
 def _counts(answers: list[dict], unclear: bool = False) -> str:
     take = sum(1 for a in answers if a["decision"] == "take" and not (unclear and _unclear(a)))
     skip = sum(1 for a in answers if a["decision"] == "skip" and not (unclear and _unclear(a)))
@@ -165,8 +179,9 @@ def _counts(answers: list[dict], unclear: bool = False) -> str:
     return f"[green]{take} take[/]  [dim]{skip} skip[/]  [yellow]{rest} {'unclear' if unclear else 'maybe'}[/]"
 
 
-def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path) -> dict[str, dict]:
-    """Return sha -> assessment. Commits without an answer (AI off, quota, errors) are simply missing."""
+def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, state: Path, tools: Callable | None = None,
+           paths: list[str] | None = None) -> dict[str, dict]:
+    """sha -> assessment, unanswered commits missing. tools makes a Toolbox, paths are the followed globs."""
     out: dict[str, dict] = {}
     todo = []
     book = memo.Memo(state)
@@ -191,12 +206,13 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
         ailog.flush_raw("AI assessment pass 1")
         first = [out[c.sha] for c in todo if c.sha in out]
         passes.append(["1 all new", cfg.effort_for("triage"), str(cfg.triage_batch), "assessment:1", _counts(first, unclear=True)])
-    # Second pass: commits the quick pass could not settle are asked again with more reasoning.
-    hard = [c for c in cands if c.sha in out and not out[c.sha].get("escalated") and _unclear(out[c.sha])]
+    taken = {p for c in cands if out.get(c.sha, {}).get("decision") == "take" for p in c.paths}
+    hard = [c for c in cands if c.sha in out and not out[c.sha].get("escalated") and
+            (_unclear(out[c.sha]) or (cfg.verify and out[c.sha]["decision"] == "skip" and relevant(c, paths or [], taken)))]
     if hard and cfg.triage_escalate != "off":
-        ailog.heading("pass 2", f"{ailog.plural(len(hard), 'unclear commit')}, effort {cfg.triage_escalate}, "
-                      f"one per call, {cfg.parallel} at once")
-        _run_each(hard, out, family, base, profile, cfg, state, cfg.triage_escalate, "h", "assessment:2")
+        ailog.heading("pass 2", f"{ailog.plural(len(hard), 'commit')} unclear or skipped near our code, investigated "
+                      f"one per call at effort {cfg.triage_escalate}, {cfg.parallel} at once")
+        _run_each(hard, out, family, base, profile, cfg, state, cfg.triage_escalate, "h", "assessment:2", tools)
         ailog.flush_raw("AI assessment pass 2")
         passes.append(["2 unclear only", cfg.triage_escalate, "1", "assessment:2", _counts([out[c.sha] for c in hard])])
     if passes:
@@ -208,4 +224,8 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
                      ("tokens out", {"justify": "right"}), ("time", {"justify": "right"}), ("result", {})], rows, rounded=True)
     maybe = [(c, out[c.sha]) for c in cands if c.sha in out and out[c.sha]["decision"] == "maybe"]
     ailog.verdicts(f"still maybe, your call ({len(maybe)})", [("[yellow]maybe[/]", c.sha, c.subject, a["reason"]) for c, a in maybe])
+    skipped = [(c, out[c.sha]) for c in cands if c.sha in out and out[c.sha]["decision"] == "skip"]
+    with log.group(f"Skipped by the AI ({len(skipped)})"):
+        ailog.verdicts(f"skipped ({len(skipped)})", [("[dim]skip[/]" + (" [green]checked[/]" if a.get("escalated") else ""),
+                                                      c.sha, c.subject, a["reason"]) for c, a in skipped])
     return out

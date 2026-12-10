@@ -76,6 +76,11 @@
               "medium",
               "high"
             ]
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 400,
+            "clip": true
           }
         }
       }

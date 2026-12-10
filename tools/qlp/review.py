@@ -15,7 +15,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from . import ailog, log
+from . import ailog, verify, log
 from .ai import harness, memo, pool
 from .ai.agent import Toolbox, web_tools
 from .ai.config import AIConfig
@@ -113,11 +113,7 @@ def _recheck(item: dict, cfg: AIConfig) -> bool:
     return cfg.review_escalate != "off" and item["verdict"] in cfg.review_recheck
 
 
-TOOLS_ON = ("You can look things up before answering: `definition` gives the body of a function, macro or struct in our tree, "
-            "`grep` and `read` search and open files in our tree with the whole batch applied, `vendor_commits` searches the "
-            "vendor branch messages, `mainline_commits` and `mainline_commit` search mainline Linux, and `web_search` and `web_read`, when present, "
-            "search the web. Look up what you would "
-            "otherwise ask the maintainer to check, then answer. A few lookups are usually enough.")
+TOOLS_ON = "You have a read-only shell on the runner and lookups on GitHub. Check before you judge, the tool descriptions say what is where."
 TOOLS_OFF = "No lookup tools in this call. Judge from the diff and the called functions shown."
 
 
@@ -151,9 +147,9 @@ def _tokens(cfg: AIConfig, name: str) -> int:
 def _one(job: tuple, ctx: tuple, effort: str, key: str, max_tokens: int, fallback: str):
     """Review one patch. A reply cut at the limit is asked again at the fallback effort, which answers in a few hundred tokens."""
     name, entry = job
-    family, base, profile, built, cfg, state, work, vrange = ctx
+    family, base, profile, built, cfg, state, work, vrange, series, notes = ctx
     retry = bool(fallback) and effort != fallback
-    tools = (Toolbox(work, vrange, web_tools(cfg), cfg.web_calls_per_run)
+    tools = (Toolbox(work, vrange, web_tools(cfg), cfg.web_calls_per_run, series=series, notes=notes)
              if cfg.review_tools and cfg.api == "anthropic" else None)
     res = _ask(name, key, [entry], family, base, profile, built, cfg, state, effort, max_tokens,
                f"[magenta]again at {fallback}[/]" if retry else "[red]no answer[/]", tools=tools)
@@ -214,9 +210,10 @@ def _prompt_diff(work: Path, local: str, extra: str = "") -> str:
 
 
 def review(applied: list, work: Path, family: str, base: str, profile: str, built: dict[str, list[str]], cfg: AIConfig,
-           state: Path, vendor_range: str = "", extra: dict[str, str] | None = None) -> tuple[dict[str, dict], str]:
-    """applied: (candidate, local sha) pairs. extra: text added after a patch's diff, by sha. Returns sha -> review
-    item, plus the overall summary."""
+           state: Path, vendor_range: str = "", extra: dict[str, str] | None = None, series: str = "",
+           notes: str = "", release: str = "") -> tuple[dict[str, dict], str]:
+    """applied: (candidate, local sha) pairs, extra: text after a diff by sha, notes: refs for the shell, release: the
+    span of a bump. Returns sha -> review item and the summary."""
     extra = extra or {}
     first, second = cfg.effort_for("review"), cfg.review_escalate
     out: dict[str, dict] = {}
@@ -250,7 +247,7 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
     if (todo or again) and (cfg.mode != "ci" or not cfg.api_key):
         log.warn(f"AI review unavailable (mode {cfg.mode}), {len(todo)} patches not reviewed", title="review")
         return out, ""
-    ctx = (family, base, profile, built, cfg, state, work, vendor_range)
+    ctx = (family, base, profile, built, cfg, state, work, vendor_range, series, notes)
     missed: set[str] = set()
     if todo:
         ailog.heading("pass 1", f"{ailog.plural(len(todo), 'patch')}, effort {first}, one per call, {cfg.parallel} at once")
@@ -267,6 +264,11 @@ def review(applied: list, work: Path, family: str, base: str, profile: str, buil
                 book.put("review", k2, {**out[c.sha], "second_look": "no answer"}, retry_days=cfg.retry_days)
         if kept - later:
             log.info(f"{len(kept - later)} second looks gave no answer, their first verdict stays")
+    if cfg.verify:
+        diffs = {c.sha: (c.subject, diff) for c, diff, _ in todo + again}
+        flagged = {c.sha: diffs.get(c.sha) or (c.subject, _prompt_diff(work, local, extra.get(c.sha, "")))
+                   for c, local in applied if out.get(c.sha, {}).get("verdict") in ("concern", "block")}
+        verify.check(out, flagged, ctx, release)
     rows = []
     for c, _ in applied:
         item = out.get(c.sha)

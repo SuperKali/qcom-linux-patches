@@ -24,17 +24,22 @@ class AIConfig:
     api_key_env: str = "QLP_AI_API_KEY"  # name of the variable holding the key, never the key itself
     timeout_s: int = 600
     parallel: int = 3                   # AI calls in flight at once for one-commit jobs (review, second assessment pass)
-    max_calls_per_run: int = 10
-    max_calls_per_window: int = 25      # calls in the rolling provider window
+    max_calls_per_run: int = 0          # 0: no limit, the provider quota answer defers the rest to the next run
+    max_calls_per_window: int = 0       # calls in the rolling provider window, 0: no own count
     window_hours: int = 5               # Z.ai Coding Plan quota resets every 5 hours
+    quota_url: str = ""                 # provider quota API, empty: derived from base_url for Z.ai, none elsewhere
+    quota_stop_at: int = 95             # stop at this share of the provider's window, the rest runs after the reset
     run_hours: float = 0                # stop asking after this many hours of a run, 0 for no limit
-    review_tools: bool = False          # the review may grep and read our tree and search upstream
-    max_tool_turns: int = 8             # provider calls one review may spend on lookups
-    max_tools_per_turn: int = 3         # lookups one turn of a review or comparison may run, the rest answer "limit reached"
-    compare_max_calls: int = 20         # provider calls the file comparisons (T8) may spend in one run
-    compare_tool_turns: int = 4         # lookup turns one comparison may spend
+    review_tools: bool = True           # the AI may run read-only shell commands on the runner and search upstream
+    max_tool_turns: int = 0             # lookup turns one task may spend, 0: until it answers or task_minutes pass
+    max_tools_per_turn: int = 0         # lookups one turn may run, 0: no limit
+    task_minutes: int = 30              # wall clock one task may investigate before it must answer, 0: no limit
+    context_tokens: int = 1000000       # context window of the model
+    compact_at: float = 0.8             # share of the window at which a long investigation is compacted into notes
+    compare_max_calls: int = 0          # provider calls the file comparisons (T8) may spend in one run, 0: no limit
+    compare_tool_turns: int = 0         # lookup turns one comparison may spend, 0: no limit
     web_tools: bool = False             # web search and web reader through the provider's MCP servers
-    web_calls_per_run: int = 30         # MCP calls have their own monthly quota
+    web_calls_per_run: int = 0          # MCP calls have their own monthly quota, 0: no limit
     mcp_web_search: str = "https://api.z.ai/api/mcp/web_search_prime/mcp"
     mcp_web_reader: str = "https://api.z.ai/api/mcp/web_reader/mcp"
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human
@@ -52,13 +57,14 @@ class AIConfig:
     review_recheck: list = field(default_factory=lambda: ["block"])  # verdicts that get the second look
     json_mode: bool = False             # response_format json_object (OpenAI API, if the endpoint supports it)
     summaries: bool = True              # T4 pull request descriptions, one call per new group
-    summary_max_calls: int = 40         # T4 calls per run, so descriptions never take the whole run budget
-    bump_max_calls: int = 5             # conflict resolutions (T3) one bump may ask for
-    bump_review_max: int = 20           # refreshed or rebased patches of one bump that get an AI review
+    summary_max_calls: int = 0          # T4 calls per run, 0: no limit
+    bump_max_calls: int = 0             # conflict resolutions (T3) one bump may ask for, 0: no limit
+    bump_review_max: int = 0            # refreshed or rebased patches of one bump that get an AI review, 0: all
+    verify: bool = True                 # a second, independent pass tries to disprove every skip and every review note
     triage_batch: int = 10              # commits per assessment call on the first pass
     retry_days: int = 7                 # an answer that failed with the same inputs is asked again after this long
     memo_days: int = 60                 # memo entries no run read for this long are pruned
-    prompt_version: str = "v2"
+    prompt_version: str = "v3"
     extra_headers: dict = field(default_factory=dict)
 
     @property
@@ -81,9 +87,10 @@ class AIConfig:
     @property
     def run_cap(self) -> int:
         """Calls one job may make: max_calls_per_run, and never more than its share of the window when QLP_JOBS jobs
-        run side by side, since parallel jobs cannot see each other's calls."""
+        run side by side, since parallel jobs cannot see each other's calls. 0 means no limit."""
         jobs = max(1, int(os.environ.get("QLP_JOBS", "1") or 1))
-        return min(self.max_calls_per_run, self.max_calls_per_window // jobs)
+        caps = [c for c in (self.max_calls_per_run, self.max_calls_per_window // jobs if self.max_calls_per_window else 0) if c]
+        return min(caps) if caps else 0
 
 
 def load_config() -> AIConfig:

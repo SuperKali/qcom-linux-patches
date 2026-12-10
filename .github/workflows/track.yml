@@ -68,14 +68,17 @@ jobs:
           key: track-${{ matrix.family }}-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: track-${{ matrix.family }}-${{ matrix.target }}-
 
-      - name: Set up the build user  # make runs third-party code, keep it away from sudo and our environment
+      - name: Set up the build and AI users  # make and the AI shell run as users without sudo, secrets or write access to the repo
         run: |
           sudo useradd --system -M -d /nonexistent -s /usr/sbin/nologin qlpbuild
+          sudo useradd --system -M -d /nonexistent -s /usr/sbin/nologin qlpai
           p="$GITHUB_WORKSPACE"
-          while [ "$p" != / ]; do sudo setfacl -m u:qlpbuild:x "$p"; p=$(dirname "$p"); done
+          while [ "$p" != / ]; do sudo setfacl -m u:qlpbuild:x,u:qlpai:x "$p"; p=$(dirname "$p"); done
           mkdir -p .cache/ccache .cache/work
           sudo chown -R qlpbuild .cache/ccache
-          setfacl -m "d:u:qlpbuild:rwx,d:u:$(id -un):rwx" .cache/work  # kernel worktrees made later inherit this
+          find . -path ./.cache/ccache -prune -o -exec setfacl -m u:qlpai:rX {} +
+          find . -path ./.cache/ccache -prune -o -type d -exec setfacl -m d:u:qlpai:rX {} +  # kernel.git objects fetched later
+          setfacl -m "d:u:qlpbuild:rwx,d:u:$(id -un):rwx,d:u:qlpai:rX" .cache/work  # kernel worktrees made later inherit this
 
       - name: Find, assess, build and review new commits
         timeout-minutes: 300  # below the job limit, so the cache, log and status issue steps still run
@@ -83,6 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}  # read only: public API reads and rate limits, nothing is written here
           QLP_AI_API_KEY: ${{ secrets.QLP_AI_API_KEY }}
           QLP_BUILD_USER: qlpbuild
+          QLP_AI_USER: qlpai  # the AI shell: no network, no environment, read only
           QLP_USAGE_ID: ${{ matrix.family }}-${{ matrix.target }}  # AI calls land in this job's usage folder
           QLP_JOBS: ${{ needs.plan.outputs.jobs }}  # each job may use its share of the AI window
         run: ./qlp track --family ${{ matrix.family }} --target ${{ matrix.target }} --json "$RUNNER_TEMP/track.json"

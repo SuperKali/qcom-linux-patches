@@ -1,6 +1,6 @@
 """Explain why our copy of a followed file differs from upstream (task T8), with lookups in our tree and armbian/build.
 
-The comparisons have their own call budget per run (compare_max_calls) and fewer lookup turns (compare_tool_turns).
+compare_max_calls and compare_tool_turns can cap the comparisons, 0 leaves them unlimited.
 Once the comparisons used their budget, or the AI deferred in this run, explain returns None at once.
 """
 
@@ -30,7 +30,7 @@ def reset() -> None:
 
 def exhausted(cfg: AIConfig) -> bool:
     """No more comparisons in this run: their budget is used, or the AI deferred."""
-    return _CALLS[0] >= cfg.compare_max_calls or bool(harness.DEFERRED)
+    return bool(cfg.compare_max_calls and _CALLS[0] >= cfg.compare_max_calls) or bool(harness.DEFERRED)
 
 
 def file_diff(ours: str, theirs: str) -> str:
@@ -49,7 +49,7 @@ def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family
     """The model's answer, or None. After None, exhausted(cfg) says whether later files are worth asking."""
     if exhausted(cfg):
         return None
-    left = cfg.compare_max_calls - _CALLS[0]
+    left = cfg.compare_max_calls - _CALLS[0] if cfg.compare_max_calls else None
     fields = {"FAMILY": family, "FILE_JSON": json.dumps({"name": name, "diff": diff, "ours_from": ours_from, "upstream": url}, indent=1)}
     # the URL carries the upstream HEAD commit, which moves on every push: the key uses the content only
     key = {"FAMILY": family, "name": name, "diff": hashlib.sha256(diff.encode()).hexdigest(), "ours_from": ours_from}
@@ -70,6 +70,6 @@ def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family
     ailog.call("compare:1", n, 1, res, note)
     if res.status == "deferred":
         log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the other files wait for the next run", title="compare")
-    elif _CALLS[0] >= cfg.compare_max_calls:
+    elif cfg.compare_max_calls and _CALLS[0] >= cfg.compare_max_calls:
         log.warn(f"compare budget of {cfg.compare_max_calls} calls used, the other files wait for the next run", title="compare")
     return res.data if res.status == "ok" else None
