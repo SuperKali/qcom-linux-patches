@@ -268,10 +268,17 @@ def _bump_plan(family: str, target: str, job: tuple, old: dict[str, str], kept: 
     # the review reads the plan's commits, a plan without them or whose commits are gone is made again
     if hit and hit.get("tip") and "series" in hit and _has(hit["tip"]):
         log.ok("same release, archive and pull request as a previous run, its plan is reused")
-        return bump.BumpPlan(**hit)
+        return _log_notes(bump.BumpPlan(**hit))
     plan = bump.prepare(family, target, *job, old, IDENTITY, _resolver(family, target), mbox_safe, kept, gone)
     if not any("budget ran out" in why for why in plan.manual.values()):
         book.put("bump", k, asdict(plan))
+    return _log_notes(plan)
+
+
+def _log_notes(plan):
+    for f, r in plan.resolved.items():
+        for n in r.get("notes") or []:
+            log.info(f"rebased {f}: {n}")
     return plan
 
 

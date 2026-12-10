@@ -53,6 +53,7 @@ def local_shell(monkeypatch):
 
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("QLP_AI_USER", raising=False)
+    monkeypatch.setenv("QLP_AI_UNSAFE_SHELL", "1")
     monkeypatch.setitem(quota._CACHE, "at", 0.0)
     monkeypatch.setitem(quota._CACHE, "value", None)
     monkeypatch.setattr(quota, "url", lambda cfg: "")

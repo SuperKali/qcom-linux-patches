@@ -89,7 +89,7 @@ class AIConfig:
         """Calls one job may make: max_calls_per_run, and never more than its share of the window when QLP_JOBS jobs
         run side by side, since parallel jobs cannot see each other's calls. 0 means no limit."""
         jobs = max(1, int(os.environ.get("QLP_JOBS", "1") or 1))
-        caps = [c for c in (self.max_calls_per_run, self.max_calls_per_window // jobs if self.max_calls_per_window else 0) if c]
+        caps = [c for c in (self.max_calls_per_run, max(1, self.max_calls_per_window // jobs) if self.max_calls_per_window else 0) if c]
         return min(caps) if caps else 0
 
 
