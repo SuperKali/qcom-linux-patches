@@ -67,17 +67,27 @@ def problems_of(res: dict) -> list[str]:
     return out
 
 
+def settled(c: dict) -> bool:
+    """A copy the AI compared with upstream and found nothing to take in. Comes back when upstream changes it."""
+    items = (c.get("compare") or {}).get("items") or []
+    return c["status"] == "maybe" and bool(items) and all(i["verdict"] == "keep-ours" for i in items)
+
+
+def needs_call(c: dict) -> bool:
+    return c["status"] in NEEDS_CALL and not settled(c)
+
+
 def fingerprint(res: dict) -> str:
     """Changes when a problem or an item that needs a human appears or goes away, not when wording or counts move."""
     keys = sorted(re.sub(r"\d+", "N", p) for p in problems_of(res))
-    keys += sorted(f"{c['status']}:{c['sha'][:12]}" for c in res.get("candidates", []) if c["status"] in NEEDS_CALL)
+    keys += sorted(f"{c['status']}:{c['sha'][:12]}" for c in res.get("candidates", []) if needs_call(c))
     return hashlib.sha1("\n".join(keys).encode()).hexdigest()[:16]
 
 
 def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) -> str:
     fam = res["family"]
     cands = res.get("candidates", [])
-    need = [c for c in cands if c["status"] in NEEDS_CALL]
+    need = [c for c in cands if needs_call(c)]
     pending = [c for c in cands if c["status"] == "pending"]
     links = " · ".join(x for x in (f"[log]({log_url})" if log_url else "", f"[run]({run_url})" if run_url else "") if x)
     when = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -108,8 +118,12 @@ def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) 
         rest = first[SHOW:] + [c for c in need if c["status"] == "waits"]
         if rest:
             out += _details(f"{len(rest)} more", ["Upstream", "Subject", "Status", "Why"], [row(c) for c in rest], 60)
-    explained = [c for c in need if c.get("compare")]
+    explained = [c for c in cands if c["status"] in NEEDS_CALL and c.get("compare")]
     if explained:
+        calm = sum(1 for c in explained if settled(c))
+        if calm:
+            out += ["", f"Nothing to take in {calm} of our copies that differ from upstream: the AI kept ours for every "
+                    "difference. They come back when upstream changes them."]
         rows = []
         for c in explained:
             name = c.get("upstream_file") or c["subject"]
@@ -142,7 +156,7 @@ def update(res: dict, log_url: str | None, prs: list[str]) -> None:
     server, repo, run = (os.environ.get(k, "") for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
     run_url = f"{server}/{repo}/actions/runs/{run}" if server and repo and run else None
     text = render(res, log_url, run_url, prs)
-    attention = bool(problems_of(res) or any(c["status"] in NEEDS_CALL for c in res.get("candidates", [])))
+    attention = bool(problems_of(res) or any(needs_call(c) for c in res.get("candidates", [])))
     mention = " ".join(f"@{o}" for o in owners(fam))
     _gh("label", "create", LABEL[0], "--color", LABEL[1], "--description", LABEL[2], "--force")
     found = json.loads(_gh("issue", "list", "--label", LABEL[0], "--state", "all", "--limit", "50",
