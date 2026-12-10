@@ -15,6 +15,8 @@ from pathlib import Path
 
 import yaml
 
+from rich.markup import escape
+
 from . import ailog, log
 from .layout import REPO_ROOT
 
@@ -45,6 +47,7 @@ def tree_at(at: str) -> Path:
         subprocess.run(["git", "worktree", "add", "-q", "--detach", str(tree), at], cwd=REPO_ROOT, check=True)
     shutil.rmtree(tree / "tools")
     shutil.copytree(REPO_ROOT / "tools", tree / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(REPO_ROOT / "ai.yaml", tree / "ai.yaml")  # the settings under test, the archive stays historical
     return tree
 
 
@@ -89,7 +92,7 @@ def evaluate(family: str, data: dict, only: list[str]) -> int:
 
     rows, cands = {}, []
     for case in cases:
-        sha = git("-C", str(KERNEL_GIT), "rev-parse", "--verify", "--quiet", f"{case['sha']}^{{commit}}")
+        sha = git("-C", str(KERNEL_GIT), "rev-parse", "--verify", "--quiet", f"{case['sha']}^{{commit}}", check=False)
         if not sha:
             rows[case["sha"]] = (case, "-", "missing", "commit not in the fetched branch")
             continue
@@ -122,8 +125,9 @@ def evaluate(family: str, data: dict, only: list[str]) -> int:
         got = "skip" if verdict == "skip" else decision
         ok = got == case["expect"]
         wrong += not ok
-        table.append([case["sha"][:12], case.get("subject", "")[:60], case["expect"],
-                      f"filter {verdict}" if verdict != "assess" else "AI", got, "[green]ok[/]" if ok else "[red]wrong[/]", why[:140]])
+        table.append([case["sha"][:12], escape(case.get("subject", "")[:60]), case["expect"],
+                      f"filter {verdict}" if verdict != "assess" else "AI", escape(got), "[green]ok[/]" if ok else "[red]wrong[/]",
+                      escape(why[:140])])
     ailog.table([("commit", {}), ("subject", {}), ("expect", {}), ("by", {}), ("got", {}), ("", {}), ("why", {})], table)
     log.console.print(f"{len(rows) - wrong} of {len(rows)} right" + (f", answers in {state}" if cands else ""))
     return wrong
