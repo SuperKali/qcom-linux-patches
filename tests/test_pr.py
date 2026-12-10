@@ -321,3 +321,60 @@ def test_status_and_pr_bodies_stay_short():
     assert pr.brief(["a" * 300]) == "a" * 160 + " ... (more in the log)" and pr.brief(["short."]) == "short."
     assert pr.whole_sentences("First one. " + "word " * 90) == "First one."
     assert pr.whole_sentences("Fix the probe failure. Does this also fix suspend") == "Fix the probe failure. Does this also fix suspend"
+
+
+def _fake_gh(monkeypatch, answers):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        rc, out, err = answers.pop(0)
+        return sp.CompletedProcess(cmd, rc, out, err)
+
+    monkeypatch.setattr(pr.subprocess, "run", run)
+    monkeypatch.setattr(pr.time, "sleep", lambda s: None)
+    return calls
+
+
+def test_gh_asks_again_after_a_passing_github_error(monkeypatch):
+    calls = _fake_gh(monkeypatch, [(1, "", "GraphQL: Something went wrong while executing your query"),
+                                   (0, "https://github.com/o/r/pull/7\n", "")])
+    assert pr._gh("pr", "create", "--head", "b") == "https://github.com/o/r/pull/7"
+    assert len(calls) == 2
+
+
+def test_a_create_that_landed_before_the_error_is_not_opened_twice(monkeypatch):
+    _fake_gh(monkeypatch, [(1, "", "GraphQL: Something went wrong"),
+                           (1, "", 'a pull request for branch "b" into branch "main" already exists:\nhttps://github.com/o/r/pull/8')])
+    assert pr._gh("pr", "create", "--head", "b") == "https://github.com/o/r/pull/8"
+
+
+def test_gh_does_not_repeat_a_real_refusal(monkeypatch):
+    calls = _fake_gh(monkeypatch, [(1, "", "could not add label: 'x' not found")])
+    try:
+        pr._gh("pr", "create", "--head", "b")
+        raise AssertionError("expected a failure")
+    except RuntimeError as e:
+        assert "not found" in str(e)
+    assert len(calls) == 1
+
+
+def test_the_status_issue_is_written_before_a_refused_pull_request_fails_the_step(tmp_path, monkeypatch):
+    from qlp import status
+    from qlp.model import SCHEMA
+    f = tmp_path / "track.json"
+    f.write_text(json.dumps({"family": "f", "target": "edge", "schema": SCHEMA}))
+    seen = {}
+
+    def publish(res, log_url, push_url):
+        res["pr_failed"] = ["bot/f-edge/series-x"]
+        return ["#9 opened"]
+
+    monkeypatch.setattr(pr, "_pull_requests", publish)
+    monkeypatch.setattr(status, "update", lambda res, url, prs: seen.setdefault("prs", prs))
+    try:
+        pr.open_or_update(str(f), None, "url")
+        raise AssertionError("expected a failure")
+    except RuntimeError as e:
+        assert "series-x" in str(e)
+    assert seen["prs"] == ["#9 opened"]

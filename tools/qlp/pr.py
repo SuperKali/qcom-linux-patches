@@ -6,6 +6,7 @@ import json
 import re
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from . import log, prose
@@ -117,11 +118,25 @@ def _from_main(branch: str, push_url: str, write: dict[Path, bytes]) -> None:
     branches.start(branch, write)
 
 
-def _gh(*args: str) -> str:
-    r = subprocess.run(["gh", *args], cwd=REPO_ROOT, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args[:2])}: {r.stderr.strip()}")
-    return r.stdout.strip()
+TRANSIENT = re.compile(r"Something went wrong|HTTP 5\d\d|timed? ?out|connection reset|unexpected EOF", re.I)
+EXISTS = re.compile(r"already exists:?\s*(https://\S+)")
+
+
+def _gh(*args: str, tries: int = 3, wait: float = 20) -> str:
+    """gh, asked again when GitHub answers with a passing server error. A create the server finished before the
+    error gives the existing pull request on the next try."""
+    for n in range(tries):
+        r = subprocess.run(["gh", *args], cwd=REPO_ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+        err = r.stderr.strip()
+        if n and args[:2] == ("pr", "create") and (m := EXISTS.search(err)):
+            return m.group(1)
+        if not TRANSIENT.search(err) or n + 1 == tries:
+            break
+        log.warn(f"gh {' '.join(args[:2])}: {err.splitlines()[0] if err else 'failed'}, trying again")
+        time.sleep(wait * (n + 1))
+    raise RuntimeError(f"gh {' '.join(args[:2])}: {err}")
 
 
 MANAGED = {"needs-human", "ai-picked", "deferred", "fixes", "risk: high", "risk: medium", "risk: low"}
@@ -162,6 +177,8 @@ def open_or_update(result_file: str, log_url: str | None, push_url: str) -> list
         prs = _pull_requests(res, log_url, push_url)
     finally:  # the status issue is written even when the PR step fails
         status.update(res, log_url, prs)
+    if res.get("pr_failed"):  # the step still fails, after the others went out
+        raise RuntimeError(f"GitHub refused {len(res['pr_failed'])} pull requests: {', '.join(res['pr_failed'])}")
     return prs
 
 
@@ -229,6 +246,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     wanted = {prefix + g["id"] for g in groups}
     slots = CAP - sum(1 for b in open_now if b in wanted)
     res["waiting"] = []
+    failed: list[str] = []
     for g in groups:
         branch = prefix + g["id"]
         if branch not in open_now and slots <= 0:
@@ -237,7 +255,12 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
         mine = {files[s]: saved[files[s]] for s in g["shas"] if files[s] in saved}
         if g["key"] == "sync":  # the followed versions go with the files they describe
             mine.update({f: saved[f] for f in extra if f in saved and f.name == "sources.lock.yaml"})
-        url = _one(res, g, branch, mine, open_now.get(branch), log_url, push_url)
+        try:
+            url = _one(res, g, branch, mine, open_now.get(branch), log_url, push_url)
+        except RuntimeError as e:  # one pull request GitHub refused must not hold back the others
+            log.error(f"{branch.removeprefix(prefix)}: {e}")
+            failed.append(branch)
+            continue
         if url:
             urls.append(url)
             slots -= branch not in open_now
@@ -259,6 +282,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     url = _housekeeping(res, prefix + "housekeeping", house, open_now.get(prefix + "housekeeping"), push_url)
     if url:
         urls.append(url)
+    res["pr_failed"] = failed
     if not urls:
         log.ok("nothing new to propose")
     return urls
