@@ -30,7 +30,7 @@ from .release import removed_uses
 from .review import review
 from .apply import apply_series, bare_files, ordered_patch_files
 from . import bump, commands, compare, describe, fixes, filetree, groups, kconfig, overlays, patchdir, watch
-from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, worktree
+from .gitops import KERNEL_GIT, ensure_cache, fetch_base, git, ls_remote, worktree
 from .importer import load_lock
 from .layout import REPO_ROOT, load_family, target_dir
 from .model import CONFLICTS, SCHEMA, Status
@@ -108,7 +108,7 @@ def _version_key(name: str) -> tuple[int, ...]:
 
 
 def newest_branch(repo: str, pattern: str) -> tuple[str, str]:
-    out = subprocess.run(["git", "ls-remote", "--heads", repo], capture_output=True, text=True, check=True, timeout=120).stdout
+    out = ls_remote("--heads", repo)
     heads = {line.split("refs/heads/", 1)[1]: line.split()[0] for line in out.splitlines() if "refs/heads/" in line}
     match = sorted((b for b in heads if re.match(pattern, b)), key=_version_key)
     if not match:
