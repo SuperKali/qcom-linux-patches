@@ -1319,3 +1319,16 @@ def test_lookups_stop_at_the_task_deadline(agent_env, monkeypatch):
     agent.complete(cfg, "s", "u", tools=box, max_turns=0, allow=lambda n: None)
     results = sent[1]["messages"][-1]["content"]
     assert ran == [60, 20] and "time for lookups is over" in results[2]["content"]
+
+
+def test_eval_cases_load_and_reject_unknown_expectations(tmp_path, monkeypatch):
+    from qlp import aieval
+
+    data = aieval.load("qcs6490")
+    assert data["at"] and all(c["expect"] in ("take", "skip") for c in data["cases"])
+    monkeypatch.setattr(aieval, "EVALS", tmp_path)
+    (tmp_path / "x.yaml").write_text("cases:\n  - sha: abc\n    expect: maybe\n")
+    with pytest.raises(ValueError, match="take or skip"):
+        aieval.load("x")
+    with pytest.raises(FileNotFoundError):
+        aieval.load("none")
