@@ -4,3 +4,7 @@ ignore:
   reason: 'ROCKNIX adds the ICNA35XX driver for its 7.2 kernel, our v7.3.8 base has it from mainline (f747473a838e) and we carry 0701 on top'
   file: 0028-drm-panel-Add-panel-driver-for-Chipone-ICNA35XX-base.patch
   subject: 'drm/panel: Add panel driver for Chipone ICNA35XX based panels'
+- target: edge
+  reason: 'Ported to the mainline driver as 0712 with the frame lengths fixed, the sysfs tuning knobs are left out'
+  file: 0518-ROCKNIX-odin3-panel-frame-length-calibration.patch
+  subject: 'drm/panel: icna35xx: allow calibrating the ICNA3520 frame length'
