@@ -38,7 +38,8 @@ class AIConfig:
     compact_at: float = 0.8             # share of the window at which a long investigation is compacted into notes
     compare_max_calls: int = 0          # provider calls the file comparisons (T8) may spend in one run, 0: no limit
     compare_tool_turns: int = 0         # lookup turns one comparison may spend, 0: no limit
-    web_tools: bool = False             # web search and web reader through the provider's MCP servers
+    web_tools: bool = False             # web search through the provider's MCP server
+    web_read: str = "local"             # local: pages fetched on the runner, Jina for PDFs and script pages | zai | off
     web_calls_per_run: int = 0          # hard cap per run, 0: only the share of the monthly quota
     web_stop_at: int = 95               # share of the monthly web calls runs may spend, the rest stays for manual use
     mcp_web_search: str = "https://api.z.ai/api/mcp/web_search_prime/mcp"
@@ -116,7 +117,7 @@ def load_config() -> AIConfig:
         raise SystemExit(f"ai.yaml: unknown effort {bad[0]!r}")
     if set(cfg.review_recheck) - {"concern", "block"}:
         raise SystemExit("ai.yaml: review_recheck takes concern and block only")
-    for attr, allowed in (("mode", ("ci", "off")), ("effort_field", ("reasoning_effort", "output_config")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
+    for attr, allowed in (("mode", ("ci", "off")), ("web_read", ("local", "zai", "off")), ("effort_field", ("reasoning_effort", "output_config")), ("api", ("anthropic", "openai")), ("auth", ("x-api-key", "bearer"))):
         if getattr(cfg, attr) not in allowed:
             raise SystemExit(f"ai.yaml: {attr} must be one of {', '.join(allowed)}, not {getattr(cfg, attr)!r}")
     return cfg
