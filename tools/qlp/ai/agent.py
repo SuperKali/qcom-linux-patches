@@ -156,10 +156,11 @@ class Toolbox:
         text = json.dumps(args).lower()
         if ours == "web_read" and any(h in text for h in BLOCKED_HOSTS):
             return "kernel.org pages are not read by this tool, use mainline_commits or mainline_commit"
-        if self.cfg_quota is not None and quota.web_exhausted(self.cfg_quota):
-            return "no web calls left this month on the provider plan"
         with _WEB_LOCK:
-            if self.web_limit and (_WEB_STATE["used"] >= self.web_limit or _WEB_STATE["tried"] >= 2 * self.web_limit):
+            cap = self._web_cap()
+            if cap == 0 and _WEB_STATE.get("share") == 0:
+                return "no web calls left this month above the reserve"
+            if cap is not None and (_WEB_STATE["used"] >= cap or _WEB_STATE["tried"] >= 2 * cap):
                 return "no web calls left in this run"
             _WEB_STATE["tried"] += 1
         try:
@@ -170,6 +171,16 @@ class Toolbox:
             with _WEB_LOCK:
                 _WEB_STATE["used"] += 1
         return sandbox.clip(out)
+
+    def _web_cap(self) -> int | None:
+        """Web calls this run may make, None for no limit. The quota share is read once per run, under _WEB_LOCK."""
+        if "share" not in _WEB_STATE and self.cfg_quota is not None:
+            got = quota.web_share(self.cfg_quota)
+            if got is not None:
+                _WEB_STATE["share"] = got[0]
+                log.info(f"web calls for this job: {got[0]} ({got[1]})")
+        caps = [c for c in (self.web_limit or None, _WEB_STATE.get("share")) if c is not None]
+        return min(caps) if caps else None
 
     def run(self, name: str, args: dict, timeout: int | None = None) -> str:
         """Run one tool. Never raises: any failure is returned to the model as text."""
