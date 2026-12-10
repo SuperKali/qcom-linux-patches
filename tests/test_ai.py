@@ -303,6 +303,11 @@ def test_match_shas_reorders_and_accepts_prefixes():
     got, unknown, missing = harness.match_shas(items, expected)
     assert [i["sha"] for i in got] == ["a" * 40, "c" * 40]
     assert missing == ["b" * 40] and len(unknown) == 2
+    real, other = "7e0f6c321b70bdcad24745948dc72475b4627f78", "7e0f6c3" + "0" * 33
+    got, unknown, _ = harness.match_shas([{"sha": "7e0f6c321bdcad24745948dc72475b4627f78"}], [real])
+    assert got[0]["sha"] == real and not unknown  # three chars dropped in the middle, as GLM did once
+    got, unknown, _ = harness.match_shas([{"sha": "7e0f6c321bdcad24745948dc72475b4627f78"}], [real, other])
+    assert not got and unknown  # the first 7 chars must point to one commit of the batch
 
 
 def test_assess_asks_unclear_commits_again_at_higher_effort(tmp_path, monkeypatch):

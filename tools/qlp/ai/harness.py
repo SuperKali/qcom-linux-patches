@@ -144,12 +144,15 @@ def _post_check(task: Task, data: dict, out: Outcome) -> None:
 
 
 def match_shas(items: list[dict], expected: list[str]) -> tuple[list[dict], list[str], list[str]]:
-    """Put items in input order, accepting a unique sha prefix of 7+ chars. Returns items, unknown, missing."""
+    """Put items in input order, accepting a unique sha prefix of 7+ chars, or a mistyped sha whose first 7 chars are
+    unique in the batch. Returns items, unknown, missing."""
     by_sha: dict[str, dict] = {}
     unknown = []
     for item in items:
         got = str(item.get("sha", "")).strip().lower()
         hits = [e for e in expected if len(got) >= 7 and e.startswith(got)] if got not in expected else [got]
+        if not hits and len(got) >= 7:
+            hits = [e for e in expected if e.startswith(got[:7])]
         if len(hits) != 1 or hits[0] in by_sha:
             unknown.append(got)
             continue
