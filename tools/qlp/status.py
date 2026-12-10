@@ -21,7 +21,8 @@ from .layout import REPO_ROOT
 
 LABEL = ("status", "0e8a16", "Health of the nightly runs, one issue per family and target")
 MARK = re.compile(r"<!-- qlp-status ([0-9a-f]+) -->")
-SHOW = 30
+SHOW = 15
+REASON = 110
 
 
 def _gh(*args: str) -> str:
@@ -35,6 +36,11 @@ def _gh(*args: str) -> str:
 
 def _esc(text: str) -> str:
     return text.replace("|", "\\|").replace("@", "&#64;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _short(text: str, limit: int = REASON) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
 
 
 def _link(res: dict, c: dict) -> str:
@@ -81,18 +87,27 @@ def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) 
     out += (["", "**Pull requests**", ""] + [f"- {_esc(p)}" for p in prs]) if prs else ["Pull requests: none open"]
     waiting = res.get("waiting") or []
     if waiting:
-        out.append(f"{len(waiting)} more wait until fewer than 10 are open: " + ", ".join(_esc(t) for t in waiting[:SHOW]) + ".")
+        out += ["", f"<details><summary>{len(waiting)} more wait until fewer than 10 are open</summary>", ""]
+        out += [f"- {_esc(t)}" for t in waiting] + ["", "</details>"]
     probs = problems_of(res)
     out += ["", "**Problems**", ""] + ([f"- {_esc(p)}" for p in probs] if probs else ["None."])
     if res.get("where"):
         out += ["", "<details><summary>Where it crashed</summary>", "", "```", res["where"], "```", "", "</details>"]
     if need:
-        out += ["", f"**{len(need)} {'item needs' if len(need) == 1 else 'items need'} your call**", "",
-                f"Skip one for good in `decisions/{fam}/{res['target']}.yaml`, or take it by hand.", "",
+        first = [c for c in need if c["status"] != "waits"]
+        counts = {}
+        for c in need:
+            counts[c["status"].replace("_", " ")] = counts.get(c["status"].replace("_", " "), 0) + 1
+        out += ["", f"**{len(need)} {'item needs' if len(need) == 1 else 'items need'} your call**: "
+                + ", ".join(f"{n} {s}" for s, n in sorted(counts.items(), key=lambda x: -x[1])), "",
+                f"Skip one for good in `decisions/{fam}/{res['target']}.yaml`, or take it by hand. "
+                "Commits that wait follow the one they depend on.", "",
                 "| Upstream | Subject | Status | Why |", "|:--|:--|:--|:--|"]
-        out += [f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status'].replace('_', ' ')} | {_esc(c['reason'])} |" for c in need[:SHOW]]
-        if len(need) > SHOW:
-            out.append(f"| | | | and {len(need) - SHOW} more in the log |")
+        row = lambda c: f"| {_link(res, c)} | {_esc(c['subject'])} | {c['status'].replace('_', ' ')} | {_esc(_short(c['reason']))} |"
+        out += [row(c) for c in first[:SHOW]]
+        rest = first[SHOW:] + [c for c in need if c["status"] == "waits"]
+        if rest:
+            out += _details(f"{len(rest)} more", ["Upstream", "Subject", "Status", "Why"], [row(c) for c in rest], 60)
     explained = [c for c in need if c.get("compare")]
     if explained:
         rows = []
@@ -106,7 +121,7 @@ def render(res: dict, log_url: str | None, run_url: str | None, prs: list[str]) 
     skipped = [c for c in cands if c["status"] == "skipped"]
     if skipped:
         out += _details(f"{len(skipped)} skipped this run", ["Upstream", "Subject", "Why"],
-                        [f"| {_link(res, c)} | {_esc(c['subject'])} | {_esc(c['reason'])} |" for c in skipped])
+                        [f"| {_link(res, c)} | {_esc(c['subject'])} | {_esc(_short(c['reason']))} |" for c in skipped], 60)
     if res.get("notes"):
         out += ["", "**Notes**", ""] + [f"- {_esc(n)}" for n in res["notes"]]
     later = [c for c in pending if c["reason"].startswith("over the")]

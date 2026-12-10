@@ -48,6 +48,26 @@ def refs(c: dict) -> str:
     return c.get("upstream_file") or (c.get("overlay") or "").rsplit("/", 1)[-1] or c["sha"][:12]
 
 
+def brief(notes: list[str], limit: int = 160) -> str:
+    """First sentence of the first note, one line, the rest stays in the log."""
+    if not notes:
+        return "-"
+    first = re.split(r"(?<=[.;])\s", notes[0].strip(), maxsplit=1)[0]
+    if len(first) > limit:
+        first = first[:limit].rsplit(" ", 1)[0] + " ..."
+    more = len(notes) - 1
+    return first + (f" (+{more} more in the log)" if more else " (more in the log)" if first != notes[0].strip() else "")
+
+
+def whole_sentences(text: str) -> str:
+    """Drop a sentence cut by a length clip."""
+    text = text.strip()
+    if not text or text[-1] in ".)`":
+        return text
+    cut = max(text.rfind(". "), text.rfind(".\n"))
+    return text[:cut + 1] if cut > 0 else text
+
+
 def body(res: dict, g: dict, log_url: str | None) -> str:
     """The pull request of one group: why and what first, then the patches, the review and how to answer."""
     picks = _picks(res, g)
@@ -58,7 +78,7 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
             return f"[{_esc(name)}]({c['url']})"
         return _link(c.get("origin") or res["repo"], c["sha"])
 
-    out = [_esc(g.get("text") or "See the commit messages below.")]
+    out = [_esc(whole_sentences(g.get("text") or "") or "See the commit messages below.")]
     if g.get("test"):
         out += ["", f"**Test on the board:** {_esc(g['test'])}"]
     fixes = sorted({c["fixes"] for c in picks if c.get("fixes")})
@@ -72,8 +92,8 @@ def body(res: dict, g: dict, log_url: str | None) -> str:
         out.append(f"| `{name}` | {link(c)} | {_esc(c['subject'])} |")
     notes = [c for c in picks if c.get("review") and c["review"]["verdict"] != "ok"]
     if notes:
-        out += ["", "**AI review**", "", "| Patch | Verdict | Notes |", "|:--|:--|:--|"]
-        out += [f"| `{c['patch_file']}` | {c['review']['verdict']} | {_esc(' '.join(c['review']['notes']))} |" for c in notes]
+        out += ["", "**AI review**", "", "| Patch | Verdict | Note |", "|:--|:--|:--|"]
+        out += [f"| `{c['patch_file']}` | {c['review']['verdict']} | {_esc(brief(c['review']['notes']))} |" for c in notes]
     if g.get("described_by") == "ai":
         out += ["", "Description written by the AI, check it against the diff."]
     out += ["", "Comment `/skip <sha or file> [reason]` to drop a patch for good. Closing this pull request skips all of them."]
@@ -406,7 +426,7 @@ def bump_body(res: dict, log_url: str | None) -> str:
         out += [f"- `{f}`: {_esc(why)}" for f, why in b["manual"].items()]
     if b["resolved"]:
         out += ["", "| Rebased | How | Confidence | Notes |", "|:--|:--|:--|:--|"]
-        out += [r.get("row") or f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(' '.join(r['notes'])) or '-'} |"
+        out += [r.get("row") or f"| `{f}` | {r['how']} | {r['confidence']} | {_esc(brief(r['notes']))} |"
                 for f, r in b["resolved"].items()]
     gone: dict[str, list[str]] = {}
     for r in b.get("removed") or []:
@@ -421,7 +441,7 @@ def bump_body(res: dict, log_url: str | None) -> str:
         out += ["", f"AI review of the refreshed and rebased patches against the release changes: {good} ok"
                 + (f", {len(flagged)} to check:" if flagged else ".")]
         if flagged:
-            out += [""] + [f"- `{f}`, {r['verdict']}: {_esc(' '.join(r.get('notes') or [])) or '-'}" for f, r in flagged.items()]
+            out += [""] + [f"- `{f}`, {r['verdict']}: {_esc(brief(r.get('notes') or []))}" for f, r in flagged.items()]
     for key, title in (("drop", "Dropped"), ("refresh", "Refreshed")):
         if b[key]:
             out += ["", f"<details><summary>{title} ({n(key)})</summary>", ""] + [f"- `{f}`" for f in b[key]] + ["", "</details>"]
