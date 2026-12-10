@@ -226,6 +226,7 @@ def assess(cands: list, family: str, base: str, profile: str, cfg: AIConfig, sta
     ailog.verdicts(f"still maybe, your call ({len(maybe)})", [("[yellow]maybe[/]", c.sha, c.subject, a["reason"]) for c, a in maybe])
     skipped = [(c, out[c.sha]) for c in cands if c.sha in out and out[c.sha]["decision"] == "skip"]
     with log.group(f"Skipped by the AI ({len(skipped)})"):
-        ailog.verdicts(f"skipped ({len(skipped)})", [("[dim]skip[/]" + (" [green]checked[/]" if a.get("escalated") else ""),
+        ailog.verdicts(f"skipped ({len(skipped)})", [("[dim]skip[/]" + (" [green]checked[/]" if a.get("escalated") and not a.get("second_look") else
+                                                                    " [yellow]second look failed[/]" if a.get("second_look") else ""),
                                                       c.sha, c.subject, a["reason"]) for c, a in skipped])
     return out

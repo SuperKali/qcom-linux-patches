@@ -32,12 +32,14 @@ def _ask(n: str, sha: str, subject: str, diff: str, item: dict, family: str, bas
 
 
 def apply(item: dict, answer: dict) -> dict:
-    """The item with only proven notes, ok when none is left."""
-    kept = [v for v in answer["notes"] if v["verdict"] == "confirmed"]
-    dropped = [v for v in answer["notes"] if v["verdict"] != "confirmed"]
-    out = {**item, "notes": [f"{v['note']} ({CAUSE.get(v['cause'], v['cause'])})" for v in kept],
+    """The item with only proven notes, ok when none is left. Notes without an answer stay."""
+    answers = answer["notes"][:len(item["notes"])]
+    kept = [v for v in answers if v["verdict"] == "confirmed"]
+    dropped = [v for v in answers if v["verdict"] != "confirmed"]
+    unchecked = item["notes"][len(answers):]
+    out = {**item, "notes": [f"{v['note']} ({CAUSE.get(v['cause'], v['cause'])})" for v in kept] + unchecked,
            "dropped": [f"{v['note']}: {v['evidence']}" for v in dropped], "verified": True}
-    if not kept:
+    if not out["notes"]:
         out["verdict"] = "ok"
     return out
 
@@ -56,7 +58,7 @@ def check(out: dict[str, dict], diffs: dict[str, tuple[str, str]], ctx: tuple, r
     def job(j):
         n, sha = j
         tools = Toolbox(work, vrange, web_tools(cfg), cfg.web_calls_per_run, series=series, notes=notes) \
-            if cfg.api == "anthropic" else None
+            if cfg.review_tools and cfg.api == "anthropic" else None
         subject, diff = diffs[sha]
         res = _ask(n, sha, subject, diff, out[sha], family, base, release, profile, cfg, state, tools)
         return res.data if res.status == "ok" and res.data else None

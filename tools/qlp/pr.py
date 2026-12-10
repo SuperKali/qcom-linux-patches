@@ -59,10 +59,10 @@ def brief(notes: list[str], limit: int = 160) -> str:
     return first + (f" (+{more} more in the log)" if more else " (more in the log)" if first != notes[0].strip() else "")
 
 
-def whole_sentences(text: str) -> str:
-    """Drop a sentence cut by a length clip."""
+def whole_sentences(text: str, clip: int = 450) -> str:
+    """Drop a sentence cut by the length clip of the description."""
     text = text.strip()
-    if not text or text[-1] in ".)`":
+    if len(text) < clip - 10 or text[-1] in ".?!)`":
         return text
     cut = max(text.rfind(". "), text.rfind(".\n"))
     return text[:cut + 1] if cut > 0 else text

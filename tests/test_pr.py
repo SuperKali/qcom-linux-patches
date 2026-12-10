@@ -319,4 +319,5 @@ def test_status_and_pr_bodies_stay_short():
     assert len(text) < 60000 and "45 conflict, 45 waits" in text and "x " * 40 not in text
     assert pr.brief([long, "second"]) == "Mainline fixed the same probe failure the other way. (+1 more in the log)"
     assert pr.brief(["a" * 300]) == "a" * 160 + " ... (more in the log)" and pr.brief(["short."]) == "short."
-    assert pr.whole_sentences("First one. Second cut mid") == "First one."
+    assert pr.whole_sentences("First one. " + "word " * 90) == "First one."
+    assert pr.whole_sentences("Fix the probe failure. Does this also fix suspend") == "Fix the probe failure. Does this also fix suspend"

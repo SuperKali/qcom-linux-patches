@@ -77,7 +77,7 @@ def fetch(cfg: AIConfig, fresh: bool = False) -> Quota | None:
             with urllib.request.urlopen(req, timeout=15) as r:
                 value = parse(json.loads(r.read()))
         except (OSError, urllib.error.URLError, ValueError):
-            value = _CACHE["value"]
+            return _CACHE["value"]  # retried on the next call, the provider's refusal is the hard stop
         _CACHE.update(at=time.monotonic(), value=value)
         return value
 

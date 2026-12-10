@@ -171,14 +171,15 @@ class Toolbox:
                 _WEB_STATE["used"] += 1
         return sandbox.clip(out)
 
-    def run(self, name: str, args: dict) -> str:
+    def run(self, name: str, args: dict, timeout: int | None = None) -> str:
         """Run one tool. Never raises: any failure is returned to the model as text."""
         if not isinstance(args, dict):
             args = {}
         if name in self.web:
             out = self._web_call(name, args)
         elif name == "sh":
-            out = sandbox.run(str(args.get("command", "")), self.work)
+            out = sandbox.run(str(args.get("command", "")), self.work,
+                              timeout=max(5, min(sandbox.TIMEOUT_S, timeout)) if timeout else sandbox.TIMEOUT_S)
         else:
             try:
                 out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("query", "sha", "patch")})
@@ -275,6 +276,7 @@ def compact(cfg: AIConfig, model: str, system: str, messages: list[dict], specs:
                           32000, thinking=thinking, effort=effort, tools=specs)
     if _TOOL_CHOICE["ok"]:
         body["tool_choice"] = {"type": "none"}
+    meter["calls"] = meter.get("calls", 0) + 1
     try:
         data = anthropic_send(cfg, body)
     except Deferred:
@@ -282,7 +284,6 @@ def compact(cfg: AIConfig, model: str, system: str, messages: list[dict], specs:
     except ProviderError:
         _elide(messages, cfg.context_tokens * 2)
         return messages
-    meter["calls"] = meter.get("calls", 0) + 1
     for k, v in _usage("anthropic", data.get("usage") or {}).items():
         usage[k] = usage.get(k, 0) + v
     notes = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
@@ -310,7 +311,7 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
     reasoning, turns, data = [], 0, {}
     final, last_input, compactions = max_turns < 0, 0, 0
     while True:
-        stop = allow(turns)
+        stop = allow(turns + compactions)
         if stop:
             raise Deferred(stop)
         if last_input and cfg.context_tokens and last_input >= cfg.context_tokens * cfg.compact_at:
@@ -318,6 +319,9 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
                                meter=meter, usage=usage)
             tools.log.append("(the conversation was compacted into notes)")
             last_input, compactions = 0, compactions + 1
+            stop = allow(turns + compactions)
+            if stop:
+                raise Deferred(stop)
         body = anthropic_body(cfg, model, system, messages, max_tokens, thinking=thinking, effort=effort, tools=tools.specs())
         if final and _TOOL_CHOICE["ok"]:
             body["tool_choice"] = {"type": "none"}
@@ -343,11 +347,15 @@ def complete(cfg: AIConfig, system: str, prompt: str, *, tools: Toolbox, max_tur
         messages.append({"role": "assistant", "content": content})
         results = []
         for i, b in enumerate(calls):
+            left = deadline - time.monotonic() if deadline else None
             if max_tools_per_turn and i >= max_tools_per_turn:
                 out = f"limit reached: at most {max_tools_per_turn} lookups per turn, this one was not run"
+            elif left is not None and left <= 0:
+                out = "time for lookups is over, this one was not run"
             else:
-                out = tools.run(b.get("name", ""), b.get("input") or {})
+                out = tools.run(b.get("name", ""), b.get("input") or {}, timeout=int(left) if left is not None else None)
             results.append({"type": "tool_result", "tool_use_id": b["id"], "content": data_block(nonce, b.get("name", ""), out)})
+        last_input += sum(len(r["content"]) for r in results) // 3  # about 3 characters per token
         final = bool(max_turns > 0 and turns >= max_turns) or bool(deadline and time.monotonic() > deadline)
         if final:
             results.append({"type": "text", "text": "Time for lookups is over. Reply now with the JSON object only."})
