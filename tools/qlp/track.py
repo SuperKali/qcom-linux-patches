@@ -1329,7 +1329,8 @@ def _verify_order(family: str, target: str, base_sha: str, archive: Path, new: d
 def explain_differences(res: TrackResult, cfg, tconf: dict, work: Path, series: str, archive_dir: Path, family: str,
                         target: str, lock: dict, vendor_range: str) -> None:
     """Task T8 for every file whose copy differs from upstream. Runs last, so it never takes budget from the picks."""
-    differing = [c for c in res.candidates if c.status == "maybe" and c.url and not c.overlay and (c.follows or c.upstream_file)]
+    differing = [c for c in res.candidates if c.status == "maybe" and c.url and not c.overlay
+                 and (c.follows or (c.upstream_file and (archive_dir / c.upstream_file).exists()))]  # a new file has no copy yet
     if not (differing and cfg.mode == "ci" and cfg.api_key):
         return
     ailog.section("Why our copies differ", f"{cfg.model_for('compare')} · {len(differing)} files")
