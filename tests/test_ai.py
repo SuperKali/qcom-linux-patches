@@ -1365,3 +1365,91 @@ def test_eval_cases_load_and_reject_unknown_expectations(tmp_path, monkeypatch):
         aieval.load("x")
     with pytest.raises(FileNotFoundError):
         aieval.load("none")
+
+
+def test_patchwork_lists_revisions_and_review_replies(monkeypatch):
+    from qlp.ai import lookups
+
+    sub = {"name": "Alex Elder"}
+    hits = [{"id": 7, "date": "2026-12-09T14:18:39", "state": "new", "name": "[v7,4/4] arm64: dts: qcom: add clock",
+             "submitter": sub, "series": [{"version": 7}]}]
+    patch = {"name": "[v7,4/4] arm64: dts: qcom: add clock", "state": "new", "date": "2026-12-09T14:18:39", "submitter": sub,
+             "msgid": "<a@b>", "series": [{"version": 7, "name": "tc9564"}], "content": "Add the clock node.",
+             "diff": "--- a/x.dtsi\n+++ b/arch/arm64/boot/dts/qcom/qcs6490-rb3gen2.dts\n"}
+    replies = [{"submitter": {"name": "Konrad Dybcio"}, "date": "2026-12-09T16:00:00", "content": "> Add\nnit: sort " * 300}]
+    calls = []
+
+    def pw(path, params=None):
+        calls.append((path, params))
+        return {"patches/": hits, "patches/7/": patch, "patches/7/comments/": replies}[path]
+
+    monkeypatch.setattr(lookups, "_pw", pw)
+    out = lookups.patchwork_search("rb3gen2 clock")
+    assert "id 7 2026-12-09 new [v7,4/4]" in out and "series v7" in out and calls[0][1]["project"] == "linux-arm-msm"
+    assert lookups.patchwork_search("x", "bad project").startswith("project must be")
+    out = lookups.patchwork_patch(7)
+    assert "files: arch/arm64/boot/dts/qcom/qcs6490-rb3gen2.dts" in out and "--- Konrad Dybcio, 2026-12-09" in out
+    assert out.endswith("... cut") and lookups.patchwork_patch("7; rm").startswith("id must be")
+
+
+def test_page_reader_stays_on_public_hosts_and_falls_back_to_jina(monkeypatch):
+    from qlp.ai import agent, lookups
+
+    assert "kernel.org" in lookups.read_page("https://lore.kernel.org/all/x/")
+    assert "not a public address" in lookups.read_page("http://127.0.0.1:8080/")
+    assert lookups.read_page("file:///etc/passwd") == "only http and https URLs"
+    monkeypatch.setattr(lookups, "_public", lambda url: None)
+
+    class Resp:
+        def __init__(self, body, kind):
+            self.body, self.kind = body, kind
+            self.headers = self
+
+        def get_content_type(self):
+            return self.kind
+
+        def get_content_charset(self):
+            return "utf-8"
+
+        def geturl(self):
+            return "https://example.com/p"
+
+        def read(self, n=-1):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    article = "<html><body><nav>menu</nav><article><p>" + "The codec needs the firmware. " * 40 + "</p></article></body></html>"
+    monkeypatch.setattr(lookups._OPENER, "open", lambda req, timeout: Resp(article.encode(), "text/html"))
+    jina = []
+    monkeypatch.setattr(lookups, "_jina", lambda url: jina.append(url) or "rendered")
+    assert "The codec needs the firmware." in lookups.read_page("https://example.com/p") and not jina
+    monkeypatch.setattr(lookups._OPENER, "open", lambda req, timeout: Resp(b"%PDF-1.7", "application/pdf"))
+    assert lookups.read_page("https://example.com/p") == "rendered" and jina == ["https://example.com/p"]
+
+    monkeypatch.setitem(agent._WEB_STATE, "used", 0)
+    monkeypatch.setitem(agent._WEB_STATE, "share", 0)
+    box = agent.Toolbox(Path("."), web={"web_read": (lookups.Reader(), lookups.READER_SPEC)})
+    assert box.run("web_read", {"url": "https://example.com/p"}) == "rendered" and agent._WEB_STATE["used"] == 0
+
+
+def test_github_search_finds_commits_and_code_elsewhere(monkeypatch):
+    from qlp.ai import agent
+
+    def gh(path, params=None):
+        if path == "search/code":
+            return {"total_count": 1, "items": [{"repository": {"full_name": "radxa/kernel"}, "path": "drivers/x.c"}]}
+        return {"total_count": 1, "items": [{"repository": {"full_name": "radxa/kernel"}, "sha": "a" * 40,
+                                             "commit": {"committer": {"date": "2026-11-01T00:00:00Z"}, "message": "iris: fix\n\nbody"}}]}
+
+    monkeypatch.setattr(agent, "_github", gh)
+    box = agent.Toolbox(Path("."))
+    assert box.run("github_search", {"query": "iris"}).startswith("radxa/kernel aaaaaaaaaaaa 2026-11-01 iris: fix")
+    assert box.run("github_search", {"query": "iris", "kind": "code"}).startswith("radxa/kernel drivers/x.c")
+    assert box.run("github_search", {"query": "iris", "kind": "issues"}) == "kind must be commits or code"
+    names = {s["name"] for s in box.specs()}
+    assert {"github_search", "patchwork_search", "patchwork_patch"} <= names

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .. import log
 from ..layout import REPO_ROOT
-from . import mcp, quota, sandbox
+from . import lookups, mcp, quota, sandbox
 from .config import AIConfig
 from .providers import Deferred, ProviderError, Reply, _usage, anthropic_body, anthropic_send, check
 
@@ -35,6 +35,25 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
     {"name": "mainline_commit", "description": "Message and changed lines of one mainline commit by sha, from GitHub.",
      "input_schema": {"type": "object", "properties": {"sha": {"type": "string"}}, "required": ["sha"]}},
+    {"name": "github_search", "description": "Search all of GitHub: kind 'commits' (messages, for example a subject or a "
+                                             "function name) or 'code' (file contents, qualifiers like repo:, path: and "
+                                             "language: work). Finds the same change in other distributions and vendor "
+                                             "kernels. Up to 10 hits.",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string"},
+                                                       "kind": {"type": "string", "enum": ["commits", "code"]}},
+                      "required": ["query"]}},
+    {"name": "patchwork_search", "description": "Search patches posted to a kernel mailing list on patchwork.kernel.org "
+                                                "by words of their subject. Every revision is listed with its state "
+                                                "(new, superseded, accepted, changes-requested) and series version, newest "
+                                                "first. project defaults to linux-arm-msm, others: devicetree, linux-media, "
+                                                "dri-devel, alsa-devel, linux-clk, linux-pci, linux-usb, linux-phy, linux-pm, "
+                                                "linux-remoteproc, linux-arm-kernel, netdevbpf, ath11k, bluetooth.",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string"}, "project": {"type": "string"}},
+                      "required": ["query"]}},
+    {"name": "patchwork_patch", "description": "One patchwork patch by id: message, files, series and every review reply "
+                                               "on the list. Use it to see what maintainers asked for and whether a "
+                                               "newer revision exists.",
+     "input_schema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
 ]
 ARMBIAN_TOOL = {"name": "armbian_history", "description": "Commits and pull requests in armbian/build that added or changed "
                                                           "one of our patch files, with their descriptions: why the patch exists.",
@@ -76,27 +95,33 @@ def data_block(nonce: str, name: str, text: str) -> str:
     return f'<data-{nonce} name="tool:{name}">\n{text}\n</data-{nonce}>'
 
 
-BLOCKED_HOSTS = ("kernel.org",)  # lore and git.kernel.org sit behind Anubis, we do not fetch around it
+BLOCKED_HOSTS = lookups.BLOCKED
 _WEB: dict[str, tuple[mcp.Server, dict]] = {}  # our tool name -> (server, MCP tool spec), filled once per run
 _WEB_LOCK = threading.Lock()
 _WEB_STATE = {"ready": False, "used": 0, "tried": 0}  # used: successful calls, tried: every attempt
 
 
 def web_tools(cfg: AIConfig) -> dict[str, tuple[mcp.Server, dict]]:
-    """Connect once to the configured MCP servers. A server that fails is left out, the review goes on without it."""
+    """The page reader, and the Z.ai MCP search when web_tools is on. A server that fails is left out."""
     with _WEB_LOCK:
-        if _WEB_STATE["ready"] or not cfg.web_tools or not cfg.api_key:
+        if _WEB_STATE["ready"]:
             return _WEB
         _WEB_STATE["ready"] = True
+        if cfg.web_read == "local":
+            _WEB["web_read"] = (lookups.Reader(), lookups.READER_SPEC)
+        if not cfg.web_tools or not cfg.api_key:
+            return _WEB
         _WEB_STATE["cfg"] = cfg
-        for ours, (url, remote) in {"web_search": (cfg.mcp_web_search, "webSearchPrime"),
-                                    "web_read": (cfg.mcp_web_reader, "webReader")}.items():
+        remote = {"web_search": (cfg.mcp_web_search, "webSearchPrime")}
+        if cfg.web_read == "zai":
+            remote["web_read"] = (cfg.mcp_web_reader, "webReader")
+        for ours, (url, name) in remote.items():
             if not url:
                 continue
             try:
                 server = mcp.Server(url, cfg.api_key)
                 tools = server.connect()
-                spec = tools.get(remote) or next(iter(tools.values()), None)
+                spec = tools.get(name) or next(iter(tools.values()), None)
                 if spec:
                     _WEB[ours] = (server, spec)
             except mcp.MCPError:
@@ -144,9 +169,9 @@ class Toolbox:
               "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
         extra = []
         for ours, (_, spec) in self.web.items():
-            hint = (" Pages on kernel.org (lore, git.kernel.org) cannot be read, use mainline_commits instead."
-                    if ours == "web_read" else " For what the trees cannot answer: a mailing list thread, a newer revision "
-                    "of a series, a datasheet, another distribution's patch.")
+            hint = (" Pages on kernel.org (lore, git.kernel.org) cannot be read: patchwork_search has the list "
+                    "patches and their review, mainline_commits the merged commits." if ours == "web_read" else
+                    " For what the trees, patchwork and github_search cannot answer: a datasheet, a bug report, a forum thread.")
             extra.append({"name": ours, "description": (spec.get("description") or ours)[:400] + hint,
                           "input_schema": spec.get("inputSchema") or {"type": "object", "properties": {}}})
         return [*([sh] if sandbox.available() else []), *TOOLS, *([ARMBIAN_TOOL] if self.armbian_dir else []), *extra]
@@ -155,7 +180,12 @@ class Toolbox:
         server, spec = self.web[ours]
         text = json.dumps(args).lower()
         if ours == "web_read" and any(h in text for h in BLOCKED_HOSTS):
-            return "kernel.org pages are not read by this tool, use mainline_commits or mainline_commit"
+            return "kernel.org pages are not read by this tool, use patchwork_search or mainline_commits"
+        if not getattr(server, "metered", True):
+            try:
+                return sandbox.clip(server.call(spec["name"], args))
+            except Exception as e:  # any failure goes back to the model as text, the run goes on
+                return f"web tool failed: {type(e).__name__}: {str(e)[:200]}"
         with _WEB_LOCK:
             cap = self._web_cap()
             if cap == 0 and _WEB_STATE.get("share") == 0:
@@ -193,7 +223,7 @@ class Toolbox:
                               timeout=max(5, min(sandbox.TIMEOUT_S, timeout)) if timeout else sandbox.TIMEOUT_S)
         else:
             try:
-                out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("query", "sha", "patch")})
+                out = getattr(self, f"_{name}")(**{k: v for k, v in args.items() if k in ("query", "sha", "patch", "kind", "project", "id")})
             except (TypeError, AttributeError):
                 out = f"unknown tool or bad arguments: {name} {args}"
             except GitHubUnavailable:
@@ -241,6 +271,26 @@ class Toolbox:
             return "no match in mainline"
         return "\n".join(f"{i['sha'][:12]} {i['commit']['committer']['date'][:10]} {i['commit']['message'].splitlines()[0]}"
                          for i in items[:MAX_MAINLINE_HITS]) + f"\n({data.get('total_count', len(items))} matches)"
+
+    def _github_search(self, query: str, kind: str = "commits") -> str:
+        if kind not in ("commits", "code"):
+            return "kind must be commits or code"
+        data = _github(f"search/{kind}", {"q": query, "per_page": 10})
+        items = data.get("items", [])
+        if not items:
+            return "no match on GitHub"
+        if kind == "code":
+            rows = [f"{i['repository']['full_name']} {i['path']}" for i in items]
+        else:
+            rows = [f"{i['repository']['full_name']} {i['sha'][:12]} {i['commit']['committer']['date'][:10]} "
+                    f"{i['commit']['message'].splitlines()[0]}" for i in items]
+        return "\n".join(rows) + f"\n({data.get('total_count', len(items))} matches)"
+
+    def _patchwork_search(self, query: str, project: str = "linux-arm-msm") -> str:
+        return lookups.patchwork_search(query, project)
+
+    def _patchwork_patch(self, id: int | str) -> str:
+        return sandbox.clip(lookups.patchwork_patch(id))
 
     def _mainline_commit(self, sha: str) -> str:
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha or ""):

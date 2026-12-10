@@ -28,7 +28,8 @@ task_minutes: 30              # wall clock one task may investigate before it ha
 context_tokens: 1000000       # model context window
 compact_at: 0.8               # past this share of the window the model compacts its investigation into notes
 verify: true                  # a second, independent pass tries to disprove every skip near our code and every review note
-web_tools: true               # web search and web reader through the Z.ai MCP servers, kernel.org excluded
+web_tools: true               # web search through the Z.ai MCP server, its calls count against the monthly quota
+web_read: local               # pages read on the runner, kernel.org excluded, Jina renders PDFs and script pages
 web_calls_per_run: 0          # each job gets the calls left this month over the days to the reset and the jobs
 web_stop_at: 95               # runs leave the last 5% of the monthly web calls alone
 parallel: 1              # calls in flight per family, 4 in flight with the 4 families together, Z.ai answers 1302 above that
