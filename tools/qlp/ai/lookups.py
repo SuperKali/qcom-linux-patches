@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 
 BLOCKED = ("kernel.org",)  # lore and git.kernel.org sit behind Anubis, we do not fetch around it
 UA = "qlp (+https://github.com/SuperKali/qcom-linux-patches)"
@@ -97,7 +98,9 @@ _OPENER = urllib.request.build_opener(_Checked)
 
 
 def _extract(html: str, url: str) -> str:
-    import trafilatura
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="SOCKS support")  # urllib3 warns on import, no proxy is used
+        import trafilatura
 
     return trafilatura.extract(html, url=url, include_tables=True, include_links=False, favor_recall=True) or ""
 

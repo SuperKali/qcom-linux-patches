@@ -97,3 +97,23 @@ def test_ls_remote_is_asked_again_after_a_timeout(monkeypatch):
     monkeypatch.setattr(gitops.subprocess, "run", lambda argv, **kw: SimpleNamespace(returncode=128, stdout="", stderr="fatal: x"))
     with pytest.raises(RuntimeError, match="fatal: x, 3 tries"):
         gitops.ls_remote("--heads", "u")
+
+
+def test_copy_comparison_skips_a_file_we_do_not_carry_yet(tmp_path, monkeypatch):
+    from qlp import compare, track
+    from qlp.ai.config import AIConfig
+    from qlp.track import Candidate, TrackResult
+
+    (tmp_path / "0067-ours.patch").write_text("From 0 Mon Sep 17 00:00:00 2001\n")
+    res = TrackResult("sm8750", "edge", "rocknix", "r", "b", "t", "v")
+    for name in ("0067-ours.patch", "0068-new.patch"):
+        res.candidates.append(Candidate(sha="a" * 40, subject=name, author="a", paths=[], status="maybe", url="u",
+                                        upstream_file=name))
+    asked, warns = [], []
+    monkeypatch.setenv("QLP_AI_API_KEY", "k")
+    monkeypatch.setattr(track.log, "warn", lambda msg, **k: warns.append(msg))
+    monkeypatch.setattr(compare, "explain", lambda n, name, *a: asked.append(name) or {"verdict": "keep-ours"})
+    monkeypatch.setattr(track.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    track.explain_differences(res, AIConfig(model="m"), {}, tmp_path, "s", tmp_path, "sm8750", "edge",
+                              {"KERNELPATCHDIR": "archive/sm8750-7.3"}, "")
+    assert asked == ["0067-ours.patch"] and not warns
