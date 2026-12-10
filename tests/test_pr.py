@@ -378,3 +378,21 @@ def test_the_status_issue_is_written_before_a_refused_pull_request_fails_the_ste
     except RuntimeError as e:
         assert "series-x" in str(e)
     assert seen["prs"] == ["#9 opened"]
+
+
+def test_an_old_pull_request_stays_open_when_its_replacement_was_refused(tmp_path, monkeypatch):
+    res = {"family": "f", "target": "edge", "candidates": [{"sha": "a" * 40, "status": "picked"}]}
+    closed = []
+    monkeypatch.setattr(pr, "groups_of", lambda r: [{"id": "series-new", "key": "k", "shas": ["a" * 40], "title": "new"}])
+    monkeypatch.setattr(pr, "target_dir", lambda f, t: tmp_path)
+    monkeypatch.setattr(pr, "_file", lambda c, a: tmp_path / "0001-a.patch")
+    monkeypatch.setattr(pr, "_git", lambda *a: "")
+    monkeypatch.setattr(pr, "_open", lambda f, t: {"bot/f-edge/series-old": {"number": 5, "body": ""}})
+    monkeypatch.setattr(pr, "_one", lambda *a: (_ for _ in ()).throw(RuntimeError("gh pr create: Something went wrong")))
+    monkeypatch.setattr(pr, "_bump", lambda *a: None)
+    monkeypatch.setattr(pr, "_housekeeping", lambda *a: None)
+    monkeypatch.setattr(pr, "close_reason", lambda p, r: "Its patches moved to another pull request.")
+    monkeypatch.setattr(pr, "_close", lambda num, why: closed.append(num))
+    pr._pull_requests(res, None, "url")
+    assert res["pr_failed"] == ["bot/f-edge/series-new"]
+    assert closed == []
