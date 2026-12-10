@@ -1,32 +1,98 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: SuperKali <hello@superkali.me>
-Date: Wed, 9 Dec 2026 21:02:53 +0100
-Subject: media: iris: reapply Gen2 firmware autodetect and fallback
+From: Dikshita Agarwal <dikshita.agarwal@oss.qualcomm.com>
+Date: Fri, 31 Jul 2026 02:48:23 +0300
+Subject: media: iris: Add Gen2 firmware autodetect and fallback
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-Linux 7.3.8 took the stable revert of the Gen2 autodetect, so the Gen2
-firmware the Dragon Q6A device tree names would run through the Gen1
-HFI. Keep the autodetect until mainline replaces it: with the Gen1
-firmware the encoder resets the board.
+Some Iris platforms support both Gen1 and Gen2 HFI firmware images.
+Update the firmware loading logic to handle this generically by
+preferring Gen2 when available, while safely falling back to Gen1
+when required.
 
-Signed-off-by: SuperKali <hello@superkali.me>
+The firmware loading logic is updated with the following priority:
+1. Device Tree (`firmware-name`): If specified, load unconditionally.
+2. Gen2 default : If no DT override exists, select the Gen2 firmware
+   descriptor when present and attempt to load the corresponding
+   firmware image.
+3. Gen1 Fallback: If loading the Gen2 firmware fails and a Gen1
+   descriptor is available, retry with the Gen1 firmware image.
+
+Loading and generation detection are split into two steps.
+iris_load_firmware() applies the priority above and returns the loaded
+image together with a candidate descriptor. iris_detect_firmware() then
+runs only after qcom_mdt_load() has succeeded and publishes the chosen
+descriptor, so the driver commits to a HFI generation only for an image
+that has actually been loaded.
+
+When a platform provides both Gen1 and Gen2 firmware descriptors and the
+firmware is loaded via a DT override, the candidate descriptor is only a
+default: iris_detect_firmware() inspects the loaded image to pick the
+generation, before authentication. It scans the memory populated by
+qcom_mdt_load() rather than the request_firmware() blob, so that a split
+.mdt image, whose version string lives in the .bNN data segments and not
+in the ELF headers, is classified correctly. The firmware is classified
+as Gen2 if the QC_IMAGE_VERSION_STRING starts with "vfw" or matches the
+"video-firmware.N.M" format with N >= 2.
+
+If a Gen1 firmware image is detected in this case, the driver switches
+to the Gen1 firmware descriptor and associated platform data so that
+the correct HFI implementation is used.
+
+This change makes firmware generation detection platform‑agnostic,
+preserves DT overrides, prefers newer Gen2 firmware when available,
+and maintains compatibility with platforms that only support Gen1.
+
+Signed-off-by: Dikshita Agarwal <dikshita.agarwal@oss.qualcomm.com>
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+Co-developed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+[bod: initialised desc = NULL in iris_load_fw_to_memory]
+[bod: Removed dangling iris_session_init_caps() from iris_probe()]
+Signed-off-by: Bryan O'Donoghue <bod@kernel.org>
+(cherry picked from commit a9ff6152780577176fa00fcfa3480e73285099e3)
+(cherry picked from commit 5275517e742544c6b93ebbacc68e7117aeae2148)
 ---
- drivers/media/platform/qcom/iris/iris_firmware.c        | 119 ++++++++--
+ drivers/media/platform/qcom/iris/iris_core.c            |   2 +
+ drivers/media/platform/qcom/iris/iris_firmware.c        | 188 +++++++++-
  drivers/media/platform/qcom/iris/iris_platform_common.h |   6 +-
  drivers/media/platform/qcom/iris/iris_platform_vpu2.c   |  13 +-
  drivers/media/platform/qcom/iris/iris_platform_vpu3x.c  |  10 +-
  drivers/media/platform/qcom/iris/iris_probe.c           |   4 -
- drivers/media/platform/qcom/iris/iris_vidc.c            |   3 +
- 6 files changed, 121 insertions(+), 34 deletions(-)
+ drivers/media/platform/qcom/iris/iris_vidc.c            |   1 +
+ 7 files changed, 189 insertions(+), 35 deletions(-)
 
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index 111111111111..222222222222 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -7,6 +7,7 @@
+ #include <linux/pm_runtime.h>
+ 
+ #include "iris_core.h"
++#include "iris_ctrls.h"
+ #include "iris_firmware.h"
+ #include "iris_instance.h"
+ #include "iris_state.h"
+@@ -130,6 +131,7 @@ int iris_core_init(struct iris_core *core)
+ 		goto error_unload_fw;
+ 
+ 	core->iris_firmware_data->init_hfi_ops(core);
++	iris_session_init_caps(core);
+ 
+ 	reinit_completion(&core->core_init_done);
+ 	ret = iris_hfi_core_init(core);
 diff --git a/drivers/media/platform/qcom/iris/iris_firmware.c b/drivers/media/platform/qcom/iris/iris_firmware.c
 index 111111111111..222222222222 100644
 --- a/drivers/media/platform/qcom/iris/iris_firmware.c
 +++ b/drivers/media/platform/qcom/iris/iris_firmware.c
-@@ -17,20 +17,109 @@
+@@ -15,22 +15,175 @@
  
- #define MAX_FIRMWARE_NAME_SIZE	128
+ #define IRIS_PAS_ID				9
  
--static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
+-#define MAX_FIRMWARE_NAME_SIZE	128
 +/* Detect Gen2 firmware by scanning the blob for:
 + *   QC_IMAGE_VERSION_STRING=<version>
 + * and then checking:
@@ -73,53 +139,120 @@ index 111111111111..222222222222 100644
 +
 +	return false;
 +}
-+
-+static const struct firmware *iris_detect_firmware(struct iris_core *core,
-+						   const char **fw_name)
-+{
+ 
+-static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
++/*
++ * Load the firmware image and return the descriptor that was used to pick the
++ * file. On a platform that provides only one generation, or when no DT
++ * firmware-name override is present, the returned descriptor is final. With a
++ * DT override on a dual-generation platform the returned descriptor is only a
++ * default; iris_detect_firmware() inspects the loaded image to confirm it.
++ */
++static const struct firmware *iris_load_firmware(struct iris_core *core,
++						 const char **fw_name,
++						 const struct iris_firmware_desc **fw_desc)
+ {
++	const struct iris_firmware_desc *desc;
 +	const struct firmware *firmware;
 +	bool has_both_gens;
 +	int ret;
 +
 +	*fw_name = NULL;
-+	if (core->iris_platform_data->firmware_desc_gen2)
-+		core->iris_firmware_desc = core->iris_platform_data->firmware_desc_gen2;
-+	else if (core->iris_platform_data->firmware_desc_gen1)
-+		core->iris_firmware_desc = core->iris_platform_data->firmware_desc_gen1;
-+	else
-+		return ERR_PTR(-EINVAL);
++	ret = of_property_read_string_index(dev_of_node(core->dev), "firmware-name", 0, fw_name);
++
++	/*
++	 * A platform may support both Gen1 and Gen2 firmware; which one is used
++	 * depends on the firmware image installed on the system, not on the
++	 * hardware. That installed image does not change while the device is
++	 * bound, so the generation is detected only once and the chosen
++	 * descriptor is reused on later core bring-ups (e.g. after a system
++	 * error recovery).
++	 */
++	if (core->iris_firmware_desc) {
++		if (ret)
++			*fw_name = core->iris_firmware_desc->fwname;
++		ret = request_firmware(&firmware, *fw_name, core->dev);
++		if (ret)
++			return ERR_PTR(ret);
++		*fw_desc = core->iris_firmware_desc;
++		return firmware;
++	}
 +
 +	has_both_gens = core->iris_platform_data->firmware_desc_gen2 &&
 +		core->iris_platform_data->firmware_desc_gen1;
 +
-+	ret = of_property_read_string_index(dev_of_node(core->dev), "firmware-name", 0, fw_name);
++	if (core->iris_platform_data->firmware_desc_gen2)
++		desc = core->iris_platform_data->firmware_desc_gen2;
++	else if (core->iris_platform_data->firmware_desc_gen1)
++		desc = core->iris_platform_data->firmware_desc_gen1;
++	else
++		return ERR_PTR(-EINVAL);
++
 +	if (ret) {
-+		*fw_name = core->iris_firmware_desc->fwname;
-+		ret = request_firmware(&firmware, *fw_name, core->dev);
++		/* No firmware-name in DT: select by probing Gen2 then Gen1. */
++		*fw_name = desc->fwname;
++		if (has_both_gens)
++			ret = firmware_request_nowarn(&firmware, *fw_name, core->dev);
++		else
++			ret = request_firmware(&firmware, *fw_name, core->dev);
 +		if (ret && has_both_gens) {
-+			core->iris_firmware_desc = core->iris_platform_data->firmware_desc_gen1;
-+			*fw_name = core->iris_firmware_desc->fwname;
++			desc = core->iris_platform_data->firmware_desc_gen1;
++			*fw_name = desc->fwname;
 +			ret = request_firmware(&firmware, *fw_name, core->dev);
 +		}
-+
-+		return ret ? ERR_PTR(ret) : firmware;
++	} else {
++		/* firmware-name given: iris_detect_firmware() picks the gen. */
++		ret = request_firmware(&firmware, *fw_name, core->dev);
 +	}
-+
-+	ret = request_firmware(&firmware, *fw_name, core->dev);
 +	if (ret)
 +		return ERR_PTR(ret);
 +
-+	if (has_both_gens &&
-+	    !iris_detect_gen2_from_fwdata((const u8 *)firmware->data, firmware->size)) {
-+		dev_info(core->dev, "Gen1 FW detected in %s\n", *fw_name);
-+		core->iris_firmware_desc = core->iris_platform_data->firmware_desc_gen1;
-+	}
-+
++	*fw_desc = desc;
 +	return firmware;
 +}
 +
++/*
++ * Detect the firmware generation and publish the descriptor. Run only after
++ * qcom_mdt_load() has succeeded, so the driver commits to a HFI generation
++ * only for a firmware image that has actually been loaded.
++ *
++ * The generation is detected from the loaded image (@data / @size point at the
++ * reserved memory region populated by qcom_mdt_load()) rather than from the
++ * request_firmware() blob: for a split .mdt the latter holds only the ELF
++ * headers, while QC_IMAGE_VERSION_STRING lives in the .bNN data segments.
++ *
++ * The descriptor and firmware data are published exactly once, before any
++ * session exists, so the lockless readers in the ioctl paths never observe a
++ * reassignment. Later bring-ups reuse the already published descriptor.
++ */
++static void iris_detect_firmware(struct iris_core *core, const char *fw_name,
++				 const u8 *data, size_t size,
++				 const struct iris_firmware_desc *desc)
++{
++	if (core->iris_firmware_desc)
++		return;
++
++	/*
++	 * With a DT firmware-name override on a dual-generation platform the
++	 * image on disk decides the generation, so inspect it and switch to the
++	 * Gen1 descriptor when a Gen1 image was loaded.
++	 */
++	if (desc == core->iris_platform_data->firmware_desc_gen2 &&
++	    core->iris_platform_data->firmware_desc_gen1 &&
++	    of_property_present(dev_of_node(core->dev), "firmware-name") &&
++	    !iris_detect_gen2_from_fwdata(data, size)) {
++		dev_info(core->dev, "Gen1 FW detected in %s\n", fw_name);
++		desc = core->iris_platform_data->firmware_desc_gen1;
++	}
++
++	/* Publish iris_firmware_data first, then iris_firmware_desc (the guard). */
++	core->iris_firmware_data = desc->firmware_data;
++	core->iris_firmware_desc = desc;
++}
++
 +static int iris_load_fw_to_memory(struct iris_core *core)
- {
++{
++	const struct iris_firmware_desc *desc = NULL;
  	const struct firmware *firmware = NULL;
  	struct device *dev = core->dev;
  	struct resource res;
@@ -136,22 +269,35 @@ index 111111111111..222222222222 100644
  	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
  	if (ret)
  		return ret;
-@@ -38,9 +127,11 @@ static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
+@@ -38,9 +191,9 @@ static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
  	mem_phys = res.start;
  	res_size = resource_size(&res);
  
 -	ret = request_firmware(&firmware, fw_name, dev);
 -	if (ret)
 -		return ret;
-+	firmware = iris_detect_firmware(core, &fw_name);
++	firmware = iris_load_firmware(core, &fw_name, &desc);
 +	if (IS_ERR(firmware))
 +		return PTR_ERR(firmware);
-+
-+	core->iris_firmware_data = core->iris_firmware_desc->firmware_data;
  
  	fw_size = qcom_mdt_get_size(firmware);
  	if (fw_size < 0 || res_size < (size_t)fw_size) {
-@@ -67,18 +158,12 @@ static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
+@@ -54,9 +207,14 @@ static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
+ 		goto err_release_fw;
+ 	}
+ 
++	memset(mem_virt, 0, res_size);
++
+ 	ret = qcom_mdt_load(dev, firmware, fw_name,
+ 			    IRIS_PAS_ID, mem_virt, mem_phys, res_size, NULL);
+ 
++	if (!ret)
++		iris_detect_firmware(core, fw_name, mem_virt, res_size, desc);
++
+ 	memunmap(mem_virt);
+ err_release_fw:
+ 	release_firmware(firmware);
+@@ -67,18 +225,12 @@ static int iris_load_fw_to_memory(struct iris_core *core, const char *fw_name)
  int iris_fw_load(struct iris_core *core)
  {
  	const struct tz_cp_config *cp_config;
@@ -173,7 +319,7 @@ index 111111111111..222222222222 100644
  	}
  
  	ret = qcom_pas_auth_and_reset(IRIS_PAS_ID);
-@@ -100,7 +185,7 @@ int iris_fw_load(struct iris_core *core)
+@@ -100,7 +252,7 @@ int iris_fw_load(struct iris_core *core)
  		}
  	}
  
@@ -327,15 +473,6 @@ index 111111111111..222222222222 100644
  #include "iris_vidc.h"
  #include "iris_instance.h"
  #include "iris_vdec.h"
-@@ -215,6 +216,8 @@ int iris_open(struct file *filp)
- 		goto fail_m2m_release;
- 	}
- 
-+	iris_session_init_caps(core);
-+
- 	if (inst->domain == DECODER)
- 		ret = iris_vdec_inst_init(inst);
- 	else if (inst->domain == ENCODER)
 -- 
 Armbian
 
