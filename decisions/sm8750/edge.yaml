@@ -1,0 +1,6 @@
+# Maintainer decisions for sm8750/edge. Written by qlp from /skip and /take comments, edit freely.
+ignore:
+- target: edge
+  reason: 'ROCKNIX adds the ICNA35XX driver for its 7.2 kernel, our v7.3.8 base has it from mainline (f747473a838e) and we carry 0701 on top'
+  file: 0028-drm-panel-Add-panel-driver-for-Chipone-ICNA35XX-base.patch
+  subject: 'drm/panel: Add panel driver for Chipone ICNA35XX based panels'
