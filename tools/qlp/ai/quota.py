@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
+import os
 import threading
 import time
 import urllib.error
@@ -23,6 +25,7 @@ class Quota:
     window_pct: int | None = None          # share of the 5-hour token window in use
     window_reset: dt.datetime | None = None
     web_left: int | None = None            # web search and reader calls left this month
+    web_total: int | None = None           # web calls the plan grants per month
     web_reset: dt.datetime | None = None
 
     def describe(self) -> str:
@@ -60,6 +63,7 @@ def parse(data: dict) -> Quota:
             q.window_reset = _time(lim.get("nextResetTime"))
         elif lim.get("type") == "TIME_LIMIT" and lim.get("remaining") is not None:
             q.web_left = int(lim["remaining"])
+            q.web_total = int(lim["usage"]) if lim.get("usage") is not None else None
             q.web_reset = _time(lim.get("nextResetTime"))
     return q
 
@@ -90,6 +94,16 @@ def stop_reason(cfg: AIConfig) -> str | None:
     return None
 
 
-def web_exhausted(cfg: AIConfig) -> bool:
+def web_share(cfg: AIConfig, now: dt.datetime | None = None) -> tuple[int, str] | None:
+    """Web calls one job may spend: what is left above the reserve, spread over the days to the reset and the jobs of a
+    run, with the reason. None when the quota is unknown."""
     q = fetch(cfg)
-    return bool(q and q.web_left is not None and q.web_left <= 0)
+    if not q or q.web_left is None:
+        return None
+    reserve = (q.web_total or 0) * (100 - cfg.web_stop_at) // 100 if cfg.web_stop_at else 0
+    spare = q.web_left - reserve
+    now = now or dt.datetime.now(dt.timezone.utc)
+    days = max(1, math.ceil((q.web_reset - now).total_seconds() / 86400)) if q.web_reset else 30
+    jobs = max(1, int(os.environ.get("QLP_JOBS", "1") or 1))
+    share = max(1, spare // (days * jobs)) if spare > 0 else 0
+    return share, f"{q.web_left} left, {reserve} kept in reserve, {days} days to the reset, {jobs} jobs"

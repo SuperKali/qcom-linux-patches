@@ -39,7 +39,8 @@ class AIConfig:
     compare_max_calls: int = 0          # provider calls the file comparisons (T8) may spend in one run, 0: no limit
     compare_tool_turns: int = 0         # lookup turns one comparison may spend, 0: no limit
     web_tools: bool = False             # web search and web reader through the provider's MCP servers
-    web_calls_per_run: int = 0          # MCP calls have their own monthly quota, 0: no limit
+    web_calls_per_run: int = 0          # hard cap per run, 0: only the share of the monthly quota
+    web_stop_at: int = 95               # share of the monthly web calls runs may spend, the rest stays for manual use
     mcp_web_search: str = "https://api.z.ai/api/mcp/web_search_prime/mcp"
     mcp_web_reader: str = "https://api.z.ai/api/mcp/web_reader/mcp"
     max_prompt_kb: int = 60             # bigger prompts go straight to needs-human

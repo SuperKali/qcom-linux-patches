@@ -956,6 +956,8 @@ def test_web_calls_count_only_on_success_with_an_attempt_cap(monkeypatch):
 
     monkeypatch.setitem(agent._WEB_STATE, "used", 0)
     monkeypatch.setitem(agent._WEB_STATE, "tried", 0)
+    monkeypatch.delitem(agent._WEB_STATE, "share", raising=False)
+    monkeypatch.delitem(agent._WEB_STATE, "cfg", raising=False)
     srv = Srv()
     box = agent.Toolbox(Path("."), web={"web_search": (srv, {"name": "s"})}, web_limit=2)
     Srv.answers = [RuntimeError("boom"), "tool error: bad", "page 1", "page 2"]
@@ -1239,6 +1241,37 @@ def test_quota_reads_the_zai_window_and_stops_near_the_limit(monkeypatch):
     assert "96%" in quota.stop_reason(cfg)
     q.window_pct = 40
     assert quota.stop_reason(cfg) is None
+
+
+def test_web_calls_are_shared_over_the_days_to_the_reset(monkeypatch):
+    import datetime as dt
+
+    from qlp.ai import agent, quota
+
+    now = dt.datetime(2026, 12, 10, 9, tzinfo=dt.timezone.utc)
+    q = quota.Quota(web_left=704, web_total=1000, web_reset=now + dt.timedelta(days=13, hours=23))
+    monkeypatch.setattr(quota, "fetch", lambda cfg, fresh=False: q)
+    monkeypatch.setenv("QLP_JOBS", "7")
+    cfg = AIConfig(model="m", web_stop_at=95)
+    assert quota.web_share(cfg, now)[0] == (704 - 50) // (14 * 7)
+    q.web_left = 50
+    assert quota.web_share(cfg, now)[0] == 0
+    q.web_left = None
+    assert quota.web_share(cfg, now) is None
+
+    class Srv:
+        def call(self, name, args):
+            return "page"
+
+    for key, value in (("used", 0), ("tried", 0), ("cfg", cfg)):
+        monkeypatch.setitem(agent._WEB_STATE, key, value)
+    monkeypatch.delitem(agent._WEB_STATE, "share", raising=False)
+    monkeypatch.setattr(quota, "web_share", lambda cfg, now=None: (1, "test"))
+    box = agent.Toolbox(Path("."), web={"web_search": (Srv(), {"name": "s"})}, web_limit=5)
+    assert box.run("web_search", {"q": "x"}) == "page"
+    assert box.run("web_search", {"q": "x"}) == "no web calls left in this run"
+    monkeypatch.setitem(agent._WEB_STATE, "share", 0)
+    assert box.run("web_search", {"q": "x"}) == "no web calls left this month above the reserve"
 
 
 def test_a_long_investigation_is_compacted_into_notes(agent_env, monkeypatch):
