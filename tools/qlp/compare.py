@@ -34,9 +34,7 @@ def exhausted(cfg: AIConfig) -> bool:
 
 
 def file_diff(ours: str, theirs: str) -> str:
-    lines = list(difflib.unified_diff(ours.splitlines(), theirs.splitlines(), "ours", "upstream", lineterm="", n=3))
-    extra = len(lines) - MAX_DIFF_LINES
-    return "\n".join(lines[:MAX_DIFF_LINES]) + (f"\n... {extra} more lines" if extra > 0 else "")
+    return "\n".join(difflib.unified_diff(ours.splitlines(), theirs.splitlines(), "ours", "upstream", lineterm="", n=3))
 
 
 def patches_touching(work: Path, series: str, path: str) -> list[str]:
@@ -50,8 +48,11 @@ def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family
     if exhausted(cfg):
         return None
     left = cfg.compare_max_calls - _CALLS[0] if cfg.compare_max_calls else None
-    fields = {"FAMILY": family, "FILE_JSON": json.dumps({"name": name, "diff": diff, "ours_from": ours_from, "upstream": url}, indent=1)}
-    # the URL carries the upstream HEAD commit, which moves on every push: the key uses the content only
+    lines = diff.splitlines()
+    partial = len(lines) > MAX_DIFF_LINES  # the model sees the head only, its answer cannot settle the file
+    shown = "\n".join(lines[:MAX_DIFF_LINES]) + (f"\n... {len(lines) - MAX_DIFF_LINES} more lines" if partial else "")
+    fields = {"FAMILY": family, "FILE_JSON": json.dumps({"name": name, "diff": shown, "ours_from": ours_from, "upstream": url}, indent=1)}
+    # the URL carries the upstream HEAD commit, which moves on every push: the key uses the whole diff only
     key = {"FAMILY": family, "name": name, "diff": hashlib.sha256(diff.encode()).hexdigest(), "ours_from": ours_from}
     task = Task("T8", prompt_version=cfg.prompt_version, id=f"compare-{family}-{name}", fields=fields,
                 meta={"effort": cfg.effort_for("compare"), "max_tokens": cfg.max_output_tokens.get("compare", 16000),
@@ -72,4 +73,6 @@ def explain(n: str, name: str, diff: str, ours_from: list[str], url: str, family
         log.warn(f"AI deferred: {res.errors[0] if res.errors else 'quota'}, the other files wait for the next run", title="compare")
     elif cfg.compare_max_calls and _CALLS[0] >= cfg.compare_max_calls:
         log.warn(f"compare budget of {cfg.compare_max_calls} calls used, the other files wait for the next run", title="compare")
-    return res.data if res.status == "ok" else None
+    if res.status != "ok" or not res.data:
+        return None
+    return {**res.data, "partial": True} if partial else res.data
