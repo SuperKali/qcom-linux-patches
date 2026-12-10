@@ -305,3 +305,18 @@ def test_bump_body_names_what_the_release_removed():
     text = pr.bump_body(res, None)
     assert "v7.3.8 removed what this patch still uses" in text
     assert "- `0015-dts.patch`: `qcom/vpu/vpu20_p1_gen2_s6.mbn` (was in `drivers/vpu.c`)" in text
+
+
+def test_status_and_pr_bodies_stay_short():
+    from qlp import pr, status
+
+    long = "Mainline fixed the same probe failure the other way. " + "x " * 400
+    cands = [{"sha": f"{i:040x}", "subject": f"s{i}", "status": "waits" if i % 2 else "conflict", "reason": long}
+             for i in range(90)] + [{"sha": f"{i:040x}", "subject": "k", "status": "skipped", "reason": long} for i in range(300)]
+    res = {"family": "qcs6490", "target": "edge", "candidates": cands, "repo": "https://github.com/radxa/kernel",
+           "waiting": [f"t{i}" for i in range(20)]}
+    text = status.render(res, None, None, [])
+    assert len(text) < 60000 and "45 conflict, 45 waits" in text and "x " * 40 not in text
+    assert pr.brief([long, "second"]) == "Mainline fixed the same probe failure the other way. (+1 more in the log)"
+    assert pr.brief(["a" * 300]) == "a" * 160 + " ... (more in the log)" and pr.brief(["short."]) == "short."
+    assert pr.whole_sentences("First one. Second cut mid") == "First one."
