@@ -271,6 +271,9 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
         if branch in wanted or branch in (prefix + "housekeeping", prefix + "bump"):
             continue
         why = close_reason(pr, res)
+        if why and failed:  # its patches may have been meant for a pull request GitHub refused
+            log.info(f"#{pr['number']} {branch.removeprefix(prefix)} kept open, a pull request failed in this run")
+            continue
         if why and branches.fetch(branch, push_url) and branches.people(branch):
             why = None  # someone works on it, the decision is theirs
         if why:
