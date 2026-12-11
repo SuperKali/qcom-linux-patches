@@ -247,10 +247,12 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     slots = CAP - sum(1 for b in open_now if b in wanted)
     res["waiting"] = []
     failed: list[str] = []
+    waiting: set[str] = set()  # patches of groups held back by the cap
     for g in groups:
         branch = prefix + g["id"]
         if branch not in open_now and slots <= 0:
             res["waiting"].append(g["title"])
+            waiting.update(g["shas"])
             continue
         mine = {files[s]: saved[files[s]] for s in g["shas"] if files[s] in saved}
         if g["key"] == "sync":  # the followed versions go with the files they describe
@@ -270,7 +272,7 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
     for branch, pr in open_now.items():
         if branch in wanted or branch in (prefix + "housekeeping", prefix + "bump"):
             continue
-        why = close_reason(pr, res)
+        why = close_reason(pr, res, waiting)
         if why and failed:  # its patches may have been meant for a pull request GitHub refused
             log.info(f"#{pr['number']} {branch.removeprefix(prefix)} kept open, a pull request failed in this run")
             continue
@@ -294,9 +296,10 @@ def _pull_requests(res: dict, log_url: str | None, push_url: str) -> list[str]:
 WAITING = {"pending", "maybe", "assess"} | CONFLICTS
 
 
-def close_reason(pr: dict, res: dict) -> str | None:
+def close_reason(pr: dict, res: dict, waiting: set[str] = frozenset()) -> str | None:
     """Why a pull request this run did not produce can go, or None to keep it: its patches may only be waiting for
-    the AI, the run limit or a build, and closing it would lose the review."""
+    the AI, the run limit or a build, and closing it would lose the review. Patches that moved to a group the cap
+    holds back keep their pull request until that group gets its own."""
     m = GROUP.search(pr.get("body") or "")
     refs = [r for r in (m.group(1).split(",") if m else []) if r]
     if not refs:
@@ -317,6 +320,8 @@ def close_reason(pr: dict, res: dict) -> str | None:
     if all(x == "gone" for x in seen):
         return "Upstream no longer has these commits."
     if "picked" in seen:
+        if any(s.startswith(r) for r in refs for s in waiting):
+            return None
         return "Its patches moved to another pull request."
     return "Nothing left to propose: part landed on main, the rest is skipped or gone upstream."
 
