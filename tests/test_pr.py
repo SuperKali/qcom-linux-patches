@@ -392,7 +392,7 @@ def test_an_old_pull_request_stays_open_when_its_replacement_was_refused(tmp_pat
     monkeypatch.setattr(pr, "_one", lambda *a: (_ for _ in ()).throw(RuntimeError("gh pr create: Something went wrong")))
     monkeypatch.setattr(pr, "_bump", lambda *a: None)
     monkeypatch.setattr(pr, "_housekeeping", lambda *a: None)
-    monkeypatch.setattr(pr, "close_reason", lambda p, r: "Its patches moved to another pull request.")
+    monkeypatch.setattr(pr, "close_reason", lambda p, r, w: "Its patches moved to another pull request.")
     monkeypatch.setattr(pr, "_close", lambda num, why: closed.append(num))
     pr._pull_requests(res, None, "url")
     assert res["pr_failed"] == ["bot/f-edge/series-new"]
@@ -425,3 +425,10 @@ def test_a_shallow_checkout_does_not_mistake_main_history_for_people(tmp_path, m
     branches.fetch_main(f"file://{origin}")
     assert branches.fetch("bot/x", f"file://{origin}")
     assert branches.people("bot/x") == []
+
+
+def test_patches_moved_to_a_group_held_by_the_cap_keep_their_pull_request():
+    pr_body = "<!-- qlp-group series-x-111111 refs=aaaaaaaaaaaa -->"
+    res = {"candidates": [{"sha": "a" * 40, "status": "picked"}]}
+    assert pr.close_reason({"body": pr_body}, res, {"a" * 40}) is None
+    assert pr.close_reason({"body": pr_body}, res, {"b" * 40}) == "Its patches moved to another pull request."
