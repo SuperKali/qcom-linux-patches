@@ -59,3 +59,17 @@ def test_maintainer_commands_become_decisions(tmp_path, monkeypatch):
     assert _ignored(b, "edge", data["take"]).startswith("/take by o")
     assert not commands.apply("f", "edge", [a, b], cmds[:2])  # already recorded
     assert commands.COMMAND.findall("thanks\n/skip abc1234 old\n") == [("skip", "abc1234", "old")]
+
+
+def test_a_revert_of_an_earlier_version_is_not_about_our_patch(monkeypatch):
+    from qlp import fixes
+    norm = str.lower
+    monkeypatch.setattr(fixes, "_sync", lambda r: None)
+    monkeypatch.setattr(fixes, "our_patches", lambda f, t, n: ({"media: iris: add gen2": "0140.patch", "other": "0200.patch"},
+                                                               {"a9ff61527805": "0140.patch"}))
+    log = ["revert0000000\x1fRevert \"media: iris: Add Gen2\"\x1fFixes: 412a2e5955e0 (\"media: iris: Add Gen2\")\n",
+           "fixnew000000\x1fmedia: iris: fix new\x1fFixes: a9ff61527805 (\"media: iris: Add Gen2\")\n",
+           "fixother0000\x1fother: fix\x1fFixes: 123456789abc (\"other\")\n"]
+    monkeypatch.setattr(fixes, "git", lambda *a, **k: "\x1e".join(log))
+    found = fixes.find("f", "edge", "v7.3", norm, set())
+    assert found == [("fixnew000000", "media: iris: fix new", "0140.patch"), ("fixother0000", "other: fix", "0200.patch")]

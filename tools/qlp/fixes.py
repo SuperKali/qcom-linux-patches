@@ -59,7 +59,12 @@ def find(family: str, target: str, mainline_release: str, norm, known_subjects: 
         if norm(subject) in subjects or norm(subject) in known_subjects:
             continue  # we carry the fix itself already
         for fsha, fsubject in FIXES.findall(body):
-            target_patch = subjects.get(norm(fsubject)) or shas.get(fsha[:12])
+            target_patch = shas.get(fsha[:12])
+            if not target_patch:
+                by_subject = subjects.get(norm(fsubject))
+                cited = {s for s, f in shas.items() if f == by_subject}
+                if by_subject and not cited:  # a patch that names its upstream commit is matched by that commit only,
+                    target_patch = by_subject  # a fix of an earlier version with the same subject is not about ours
             if target_patch:
                 found.append((sha, subject, target_patch))
                 break
