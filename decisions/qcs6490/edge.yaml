@@ -1,21 +1,51 @@
 # Maintainer decisions for qcs6490/edge. Written by qlp from /skip and /take comments, edit freely.
 ignore:
 - target: edge
-  reason: 'We carry the accepted upstream v10 as 0701 to 0704, the Radxa copy is an earlier revision'
+  reason: We carry the accepted upstream v10 as 0701 to 0704, the Radxa copy is an
+    earlier revision
   subject: 'PCI: host-common: Fix early bus-walk exit in d3cold_possible()'
 - target: edge
-  reason: 'We carry the accepted upstream v10 as 0701 to 0704, the Radxa copy is an earlier revision'
+  reason: We carry the accepted upstream v10 as 0701 to 0704, the Radxa copy is an
+    earlier revision
   sha: c1ffd576312e
   subject: 'PCI: dwc: Force L2 link entry on shutdown/reboot without D3cold check'
 - target: edge
-  reason: 'Radxa revision masks with a lazy disable_irq() that leaves the chained GIC line unmasked, upstream v10 (0703) detaches the handler instead'
+  reason: Radxa revision masks with a lazy disable_irq() that leaves the chained GIC
+    line unmasked, upstream v10 (0703) detaches the handler instead
   sha: aae783986fa1
   subject: 'PCI: dwc: Add dw_pcie_mask_msi() to mask chained MSI without freeing domain'
 - target: edge
-  reason: 'We carry the accepted upstream v10 as 0701 to 0704, the Radxa copy is an earlier revision'
+  reason: We carry the accepted upstream v10 as 0701 to 0704, the Radxa copy is an
+    earlier revision
   sha: 3dd538e56d0c
   subject: 'PCI: qcom: Implement shutdown() callback'
 - target: edge
-  reason: 'Bandwidth only, upstream asked for changes in October (2.9.0 SoCs ignore the flag), wait for the next revision'
+  reason: Bandwidth only, upstream asked for changes in October (2.9.0 SoCs ignore
+    the flag), wait for the next revision
   sha: 7ce6082da4ad
   subject: 'PCI: qcom: Disable halting feature'
+- target: edge
+  reason: 'closed without merging in #81'
+  sha: bb4bf99b03b8
+  subject: 'clk: qcom: clk-rcg2: fix set_duty_cycle() integer overflow in boundary
+    checks'
+- target: edge
+  reason: 'closed without merging in #80'
+  sha: b1277004dba3
+  subject: 'clk: qcom: clk-branch: calculate timeout based on clock frequency'
+- target: edge
+  reason: 'closed without merging in #80'
+  sha: 224870bc773f
+  subject: 'clk: qcom: clk-rcg2: calculate timeout based on clock frequency'
+- target: edge
+  reason: 'closed without merging in #24'
+  sha: 8aa72a8ce7ba
+  subject: 'clk: qcom: clk-rcg2: use 64-bit arithmetic in set_duty_cycle()'
+- target: edge
+  reason: 'closed without merging in #23'
+  sha: 4b2095949ba3
+  subject: 'clk: qcom: clk-rcg2: fix clk_rcg2_calc_mnd() producing wrong M/N/pre_div'
+- target: edge
+  reason: 'closed without merging in #75'
+  sha: c87bcc6ff8be
+  subject: 'PCI/pwrctrl: tc9563: Make error teardown safe'
