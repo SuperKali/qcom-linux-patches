@@ -1,31 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Xilin Wu <sophon@radxa.com>
-Date: Tue, 8 Sep 2026 22:40:49 +0800
+Date: Fri, 11 Dec 2026 15:48:25 +0800
 Subject: media: iris: Add deblocking filter controls for HFI gen2
 
-Iris does not expose deblocking filter controls for HFI gen2 encoder
-sessions, leaving applications unable to configure the filter mode or its
-offsets.
+HFI gen2 encoders do not expose deblocking filter controls, preventing
+applications from configuring the filter mode and offsets.
 
-Expose the standard V4L2 H.264 loop filter mode, alpha and beta controls
-and the HEVC loop filter mode, tc and beta controls. Register them in both
-gen2 encoder capability tables with filtering enabled and zero offsets by
-default. Allow changes before streaming starts.
+Add the standard V4L2 H.264 and HEVC loop filter controls.
 
-Translate the codec-specific mode enums and pack the offsets, biased by
-six, into HFI_PROP_DEBLOCKING_MODE. Only send the controls for the active
-codec so that the other codec's settings cannot overwrite them.
-
+Reviewed-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
+Tested-by: sakimidare <ssmzhn@163.com>
 Signed-off-by: Xilin Wu <sophon@radxa.com>
-(cherry picked from commit 8c0d9dd36d2011a8f8f0d4b16db4fe2b8ea1906c)
+Link: https://patch.msgid.link/20261211-iris-va-fixes-v3-3-41b1b1b554d4@radxa.com
 Signed-off-by: SuperKali <hello@superkali.me>
 ---
- drivers/media/platform/qcom/iris/iris_ctrls.c            | 85 ++++++++++
- drivers/media/platform/qcom/iris/iris_ctrls.h            |  1 +
- drivers/media/platform/qcom/iris/iris_hfi_gen2.c         | 58 +++++++
- drivers/media/platform/qcom/iris/iris_hfi_gen2_defines.h |  8 +
- drivers/media/platform/qcom/iris/iris_platform_common.h  |  6 +
- 5 files changed, 158 insertions(+)
+ drivers/media/platform/qcom/iris/iris_ctrls.c            |  85 +++++++
+ drivers/media/platform/qcom/iris/iris_ctrls.h            |   1 +
+ drivers/media/platform/qcom/iris/iris_hfi_gen2.c         | 116 ++++++++++
+ drivers/media/platform/qcom/iris/iris_hfi_gen2_defines.h |   8 +
+ drivers/media/platform/qcom/iris/iris_platform_common.h  |   6 +
+ 5 files changed, 216 insertions(+)
 
 diff --git a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
 index 111111111111..222222222222 100644
@@ -50,7 +44,7 @@ index 111111111111..222222222222 100644
  	case V4L2_CID_MPEG_VIDEO_H264_MIN_QP:
  		return MIN_FRAME_QP_H264;
  	case V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP:
-@@ -199,6 +211,18 @@ static u32 iris_get_v4l2_id(enum platform_inst_fw_cap_type cap_id)
+@@ -203,6 +215,18 @@ static u32 iris_get_v4l2_id(enum platform_inst_fw_cap_type cap_id)
  		return V4L2_CID_MPEG_VIDEO_GOP_SIZE;
  	case ENTROPY_MODE:
  		return V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE;
@@ -69,7 +63,7 @@ index 111111111111..222222222222 100644
  	case MIN_FRAME_QP_H264:
  		return V4L2_CID_MPEG_VIDEO_H264_MIN_QP;
  	case MIN_FRAME_QP_HEVC:
-@@ -885,6 +909,67 @@ int iris_set_entropy_mode_gen2(struct iris_inst *inst, enum platform_inst_fw_cap
+@@ -893,6 +917,67 @@ int iris_set_entropy_mode_gen2(struct iris_inst *inst, enum platform_inst_fw_cap
  				     &entropy_mode, sizeof(u32));
  }
  
@@ -153,7 +147,72 @@ diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c b/drivers/media/pl
 index 111111111111..222222222222 100644
 --- a/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2.c
-@@ -1318,6 +1318,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8550_enc[] = {
+@@ -391,6 +391,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_milos_enc[] = {
+ 		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
+ 		.set = iris_set_entropy_mode_gen2,
+ 	},
++	{
++		.cap_id = DEBLOCK_MODE_H264,
++		.min = V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_ENABLED,
++		.max = V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_DISABLED_AT_SLICE_BOUNDARY,
++		.step_or_mask =
++			BIT(V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_ENABLED) |
++			BIT(V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_DISABLED) |
++			BIT(V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_DISABLED_AT_SLICE_BOUNDARY),
++		.value = V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_ENABLED,
++		.hfi_id = HFI_PROP_DEBLOCKING_MODE,
++		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
++		.set = iris_set_deblock_gen2,
++	},
++	{
++		.cap_id = DEBLOCK_ALPHA_H264,
++		.min = -6,
++		.max = 6,
++		.step_or_mask = 1,
++		.value = 0,
++		.flags = CAP_FLAG_OUTPUT_PORT,
++	},
++	{
++		.cap_id = DEBLOCK_BETA_H264,
++		.min = -6,
++		.max = 6,
++		.step_or_mask = 1,
++		.value = 0,
++		.flags = CAP_FLAG_OUTPUT_PORT,
++	},
++	{
++		.cap_id = DEBLOCK_MODE_HEVC,
++		.min = V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_DISABLED,
++		.max = V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_DISABLED_AT_SLICE_BOUNDARY,
++		.step_or_mask =
++			BIT(V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_ENABLED) |
++			BIT(V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_DISABLED) |
++			BIT(V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_DISABLED_AT_SLICE_BOUNDARY),
++		.value = V4L2_MPEG_VIDEO_HEVC_LOOP_FILTER_MODE_ENABLED,
++		.hfi_id = HFI_PROP_DEBLOCKING_MODE,
++		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
++		.set = iris_set_deblock_gen2,
++	},
++	{
++		.cap_id = DEBLOCK_TC_HEVC,
++		.min = -6,
++		.max = 6,
++		.step_or_mask = 1,
++		.value = 0,
++		.flags = CAP_FLAG_OUTPUT_PORT,
++	},
++	{
++		.cap_id = DEBLOCK_BETA_HEVC,
++		.min = -6,
++		.max = 6,
++		.step_or_mask = 1,
++		.value = 0,
++		.flags = CAP_FLAG_OUTPUT_PORT,
++	},
+ 	{
+ 		.cap_id = MIN_FRAME_QP_H264,
+ 		.min = MIN_QP_8BIT,
+@@ -1372,6 +1430,64 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8550_enc[] = {
  		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_MENU,
  		.set = iris_set_entropy_mode_gen2,
  	},
