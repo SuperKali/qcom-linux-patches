@@ -49,3 +49,7 @@ ignore:
   reason: 'closed without merging in #75'
   sha: c87bcc6ff8be
   subject: 'PCI/pwrctrl: tc9563: Make error teardown safe'
+- target: edge
+  reason: 'closed without merging in #22'
+  sha: 3218429c5495
+  subject: 'driver core: platform: Add option to skip/delay applying clock defaults'
